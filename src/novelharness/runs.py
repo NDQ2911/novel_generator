@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -53,3 +55,21 @@ class RunLog:
 
     def save(self, name: str, text: str) -> Path:
         return self._write(self.dir / name, text)
+
+
+def backup_file(cache_dir: Path, src: Path) -> Path | None:
+    """Copy src into <cache_dir>/history/ with a timestamped, unique name."""
+    src = Path(src)
+    if not src.exists():
+        return None
+    history = Path(cache_dir) / "history"
+    history.mkdir(parents=True, exist_ok=True)
+    now = datetime.now()
+    stamp = f"{now.strftime('%Y%m%d-%H%M%S')}-{time.time_ns() % 1_000_000:06d}"
+    target = history / f"{stamp}-{src.name}"
+    i = 2
+    while target.exists():
+        target = history / f"{stamp}-{i}-{src.name}"
+        i += 1
+    shutil.copy2(src, target)
+    return target
