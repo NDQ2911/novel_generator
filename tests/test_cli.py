@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 from novelharness import cli
 from fakes import FakeLLM
 from conftest import setup_basic_story
@@ -68,3 +71,17 @@ def test_cli_end_to_end_with_fake_client(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert cli.main(["--root", str(tmp_path), "search", "Lâm Thanh"]) == 0
     assert "bible/characters/lam-thanh.md" in capsys.readouterr().out
+
+
+def test_cli_help_survives_non_utf8_stdio():
+    # Windows: khi stdout bị chuyển hướng, Python mặc định dùng code page (vd cp1252)
+    # không mã hoá được tiếng Việt trong --help -> phải tự chuyển sang UTF-8.
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "novelharness", "--help"],
+        capture_output=True, env=env,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+    out = proc.stdout.decode("utf-8")
+    for command in ("init", "doctor", "write", "check", "rewrite", "finalize", "beats", "search"):
+        assert command in out

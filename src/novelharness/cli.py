@@ -297,7 +297,20 @@ _COMMANDS = {
 }
 
 
+def _force_utf8_stdio() -> None:
+    """Trên Windows, stdout/stderr khi bị chuyển hướng có thể mang code page không mã hoá được tiếng Việt."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    _force_utf8_stdio()
     args = build_parser().parse_args(argv)
     root = Path(args.root).resolve() if args.root else Path.cwd()
     handler = _COMMANDS[args.command]
