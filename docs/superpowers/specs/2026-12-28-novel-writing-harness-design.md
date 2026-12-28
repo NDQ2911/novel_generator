@@ -1,7 +1,7 @@
 # Thiết kế: Folder Harness viết tiểu thuyết cá nhân
 
 Ngày: 2026-12-28
-Trạng thái: chờ duyệt
+Trạng thái: đã duyệt
 
 ## 1. Ý định và lý do
 
