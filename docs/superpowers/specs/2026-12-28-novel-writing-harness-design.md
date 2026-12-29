@@ -413,3 +413,19 @@ vào `.harness/runs/<run-id>/` (request đã che key, response, usage, danh sác
 7. **Công nghệ**: Python 3.11+, `httpx` + `PyYAML`; mọi model qua một client OpenAI-compatible.
 8. **Embedding**: tuỳ chọn, mặc định dùng `bge-m3` qua Ollama nếu có; không có thì BM25 thuần.
 9. **File thực thể đã có**: pipeline không bao giờ tự sửa; thực thể mới chỉ tạo stub.
+
+## 12. Bổ sung sau nghiên cứu prior art (Đợt 1)
+
+- **Kiểm tra văn phong máy**: `check_ai_tells` phát hiện lỗi cứng (markdown lọt văn xuôi,
+  câu meta, placeholder trong ngoặc vuông) và cảnh báo heuristic (mẫu "không phải… mà là",
+  "không chỉ… mà còn", dày đặc "như thể/dường như/có vẻ như/một cách", từ kỹ thuật lọt truyện).
+  Bật/tắt bằng `[check] style_tells = true`; cảnh báo không làm đổi `ket_luan`/`conclusion`.
+- **Model check sâu hơn**: nạp thêm `state/threads.md`, `bible/timeline.md`, đuôi chương trước;
+  bổ sung loại lỗi `nhan_thuc`, `thoi_gian`, `vat_pham`; prompt `state-update` nhắc cập nhật
+  `Thông tin đã biết` khi nhân vật học điều mới. Không tăng số call.
+- **Finalize Phase B giao dịch**: snapshot các file sắp ghi (chương, beat, patch, draft,
+  pending, index); lỗi giữa chừng thì khôi phục toàn bộ; chỉ xoá nháp sau khi mọi thứ thành công.
+  `--state-only` cũng ghi patch theo cơ chế snapshot/rollback.
+- **Cảnh báo mối dây mở lâu**: `stale_thread_warnings` dùng ngưỡng `[check] stale_thread_chapters`
+  (mặc định 15); hiện trong cảnh báo `context`/`write` và `check`, không đổi kết luận nếu
+  không có lỗi thật. Format `threads.md` hiện tại giữ nguyên.

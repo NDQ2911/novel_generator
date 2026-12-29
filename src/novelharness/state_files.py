@@ -151,6 +151,23 @@ def next_thread_id(items: list[ThreadItem]) -> str:
     return f"T{highest + 1}"
 
 
+def stale_thread_warnings(text: str, *, current_chapter: int, threshold: int) -> list[str]:
+    """Cảnh báo các mối dây còn mở đã kéo dài ít nhất ``threshold`` chương."""
+    if threshold < 1:
+        return []
+    warnings: list[str] = []
+    for item in parse_threads(text):
+        if item.closed_chapter is not None:
+            continue
+        age = current_chapter - item.opened_chapter
+        if age >= threshold:
+            warnings.append(
+                f"Mối dây {item.thread_id} mở quá lâu: {age} chương kể từ chương "
+                f"{item.opened_chapter} (ngưỡng {threshold}) — {item.text}"
+            )
+    return warnings
+
+
 def add_threads_and_close(
     text: str, chapter: int, new_texts: list[str], close_ids: list[str]
 ) -> tuple[str, list[str], list[str]]:

@@ -140,6 +140,12 @@ Tất cả lệnh chạy tại thư mục gốc dự án (hoặc thêm `--root`)
    nguồn ngữ cảnh đã dùng). Mỗi lệnh viết lại tối đa **một lần**; sửa tay trực tiếp
    `ch-001.draft.md` bất cứ lúc nào rồi `novel check` lại.
 
+   Kiểm tra gồm: code deterministic (độ dài, cụm lặp, tên sai, từ cấm, markdown/meta/
+   placeholder lọt văn xuôi và cảnh báo văn phong máy — tắt bằng `[check] style_tells = false`),
+   model local (mâu thuẫn canon, nhận thức nhân vật, thời gian, vật phẩm, mối dây), và
+   cảnh báo mối dây mở quá lâu (`[check] stale_thread_chapters`, mặc định 15 chương).
+   Cảnh báo không làm kết luận thành `can_sua` và không tự kích hoạt viết lại.
+
 7. **Đọc, sửa nháp, rồi chốt**
 
    ```powershell

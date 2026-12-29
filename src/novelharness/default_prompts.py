@@ -38,6 +38,8 @@ max_retries = 2
 
 [check]
 auto = true
+style_tells = true
+stale_thread_chapters = 15
 '''
 
 DEFAULT_PROMPTS: dict[str, str] = {
@@ -59,7 +61,8 @@ DEFAULT_PROMPTS: dict[str, str] = {
     ),
     "check": (
         "Bạn là biên tập viên kiểm tra chương nháp của một tiểu thuyết. Hãy tìm các lỗi nghiêm trọng về mâu thuẫn canon, tên riêng, POV, thiếu beat hoặc lặp ý, dựa trên quy tắc, style, tóm tắt trạng thái, hồ sơ và beat được cung cấp.\n"
-        "Chỉ trả về đúng một JSON dạng: {\"ket_luan\": \"ok\" hoặc \"can_sua\", \"loi\": [{\"loai\": \"mau_thuan|ten|pov|thieu_beat|lap\", \"trich_doan\": \"...\", \"van_de\": \"...\", \"goi_y\": \"...\"}]}.\n"
+        "Đối chiếu thêm mối dây đang mở (threads), dòng thời gian (timeline), đoạn cuối chương trước và trạng thái nhân vật để bắt các lỗi: nhân vật hành xử như thể biết điều chưa được tiết lộ (nhan_thuc), mâu thuẫn thời gian/thứ tự sự kiện (thoi_gian), dùng vật phẩm không có hoặc đã mất (vat_pham).\n"
+        "Chỉ trả về đúng một JSON dạng: {\"ket_luan\": \"ok\" hoặc \"can_sua\", \"loi\": [{\"loai\": \"mau_thuan|ten|pov|thieu_beat|lap|nhan_thuc|thoi_gian|vat_pham\", \"trich_doan\": \"...\", \"van_de\": \"...\", \"goi_y\": \"...\"}]}.\n"
         "- Tối đa 8 lỗi nghiêm trọng nhất; nếu không có lỗi trả về {\"ket_luan\": \"ok\", \"loi\": []}.\n"
         "- Không nhận xét chung về văn phong; không giải thích ngoài JSON."
     ),
@@ -84,6 +87,7 @@ DEFAULT_PROMPTS: dict[str, str] = {
         "  \"moc_thoi_gian\": [\"mốc thời gian\"]\n"
         "}\n"
         "- `truong` chỉ được là một trong sáu trường: Vị trí, Tình trạng, Đang giữ, Quan hệ, Mục tiêu, Thông tin đã biết.\n"
+        "- Khi nhân vật học được điều mới hoặc thay đổi nhận thức, hãy cập nhật trường `Thông tin đã biết` (không chỉ ghi vào tóm tắt).\n"
         "- Chỉ ghi những điều chương thực sự xác lập; chương nào không có thì để mảng rỗng.\n"
         "- Không chép lời giải thích; chỉ một JSON hợp lệ."
     ),

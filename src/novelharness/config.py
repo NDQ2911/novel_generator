@@ -51,6 +51,8 @@ class Config:
     models: dict[str, ModelRef]
     check_auto: bool
     config_path: Path
+    check_style_tells: bool = True
+    stale_thread_chapters: int = 15
 
     def require_model(self, role: str) -> ModelRef:
         if role not in self.models:
@@ -84,6 +86,17 @@ def _cfg_int(tbl: dict, key: str, default: int, config_path: Path) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise ConfigError(
             f"Giá trị '{key}' trong {config_path} phải là số nguyên (nhận được {value!r})."
+        )
+    return value
+
+
+def _cfg_bool(tbl: dict, key: str, default: bool, config_path: Path) -> bool:
+    if key not in tbl:
+        return default
+    value = tbl[key]
+    if not isinstance(value, bool):
+        raise ConfigError(
+            f"Giá trị '{key}' trong {config_path} phải là true/false (nhận được {value!r})."
         )
     return value
 
@@ -172,7 +185,14 @@ def load_config(root: Path | None = None) -> Config:
         raise ConfigError(f"Thiếu model 'writer' trong bảng [model] của {config_path}.")
 
     check_tbl = _table(data, "check", config_path)
-    check_auto = bool(check_tbl.get("auto", True))
+    check_auto = _cfg_bool(check_tbl, "auto", True, config_path)
+    check_style_tells = _cfg_bool(check_tbl, "style_tells", True, config_path)
+    stale_thread_chapters = _cfg_int(check_tbl, "stale_thread_chapters", 15, config_path)
+    if stale_thread_chapters < 1:
+        raise ConfigError(
+            f"Giá trị 'stale_thread_chapters' trong {config_path} phải >= 1 "
+            f"(nhận được {stale_thread_chapters!r})."
+        )
 
     return Config(
         root=root,
@@ -185,6 +205,8 @@ def load_config(root: Path | None = None) -> Config:
         models=models,
         check_auto=check_auto,
         config_path=config_path,
+        check_style_tells=check_style_tells,
+        stale_thread_chapters=stale_thread_chapters,
     )
 
 

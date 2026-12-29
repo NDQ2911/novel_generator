@@ -1732,3 +1732,14 @@ git add README.md docs/superpowers/specs/2026-12-28-novel-writing-harness-design
 git commit -m "docs: usage guide and approved spec status"
 ```
 
+### Addendum Đợt 1 (sau khảo sát prior art)
+
+- [x] `checks.py`: `check_ai_tells` (hard issues markdown/meta/placeholder + warnings heuristic),
+  `MODEL_KINDS` thêm `nhan_thuc|thoi_gian|vat_pham`, `build_check_message` nạp threads/timeline/
+  đuôi chương trước, `run_check` thêm cảnh báo style/stale thread.
+- [x] `config.py` + `default_prompts.py`: `[check] style_tells = true`, `stale_thread_chapters = 15`;
+  cập nhật prompt `check`, `state-update`.
+- [x] `finalize.py`: snapshot/rollback Phase B và `--state-only`; xoá draft sau cùng.
+- [x] `state_files.py` + `context.py`: `stale_thread_warnings`, cảnh báo mối dây mở quá ngưỡng.
+- [x] Test: `tests/test_phase1.py` (9 test); full suite 87 passed.
+

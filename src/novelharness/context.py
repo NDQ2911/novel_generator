@@ -12,6 +12,7 @@ from .frontmatter import normalize_text, read_doc
 from .index import ENTITY_KINDS, IndexEntry, collect_entries
 from .matching import find_by_name, find_mentions
 from .retrieval import SearchIndex
+from .state_files import stale_thread_warnings
 from .story import Story
 from .tokens import effective_budget, estimate_tokens
 
@@ -301,7 +302,9 @@ def build_base_context(
             previous_path = story.rel(prev_file)
 
     retrieved: list[ChunkRef] = []
-    warnings: list[str] = []
+    warnings: list[str] = stale_thread_warnings(
+        raw_threads, current_chapter=chapter, threshold=cfg.stale_thread_chapters
+    )
     if search is not None:
         search.ensure(story)
         query = "\n".join([beat.body, " ".join(state_names), previous_tail])

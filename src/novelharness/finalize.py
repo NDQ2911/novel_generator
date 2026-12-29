@@ -553,6 +553,25 @@ def _write_patch(cfg: Config, story: Story, patch: FilePatch) -> None:
     write_text_atomic(target, patch.new_text)
 
 
+def _snapshot_files(paths: list[Path]) -> dict[Path, bytes | None]:
+    snapshot: dict[Path, bytes | None] = {}
+    for path in paths:
+        if path in snapshot:
+            continue
+        snapshot[path] = path.read_bytes() if path.exists() else None
+    return snapshot
+
+
+def _restore_files(snapshot: dict[Path, bytes | None]) -> None:
+    for path, data in snapshot.items():
+        if data is None:
+            if path.exists():
+                path.unlink()
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+
 def _finalize_state_only(
     story: Story,
     cfg: Config,
@@ -619,9 +638,6 @@ def _finalize_state_only(
         ok = yes or (confirm is not None and bool(confirm(patch)))
         (accepted if ok else rejected).append(patch)
 
-    for patch in accepted:
-        _write_patch(cfg, story, patch)
-
     accepted_paths = [p.path for p in accepted]
     rejected_paths = [p.path for p in rejected]
     raw = _load_pending_raw(cfg.cache_dir)
@@ -629,10 +645,23 @@ def _finalize_state_only(
         raw[str(chapter)] = {"paths": rejected_paths, "proposal": proposal_dict_for_pending}
     else:
         raw.pop(str(chapter), None)
-    save_pending(cfg.cache_dir, raw)
-    rebuild_index(story, cfg)
-    if search is not None:
-        search.rebuild(story)
+    snapshot = _snapshot_files(
+        [
+            _pending_path(cfg.cache_dir),
+            story.index_md,
+            *[story.resolve(p.path) for p in accepted],
+        ]
+    )
+    try:
+        for patch in accepted:
+            _write_patch(cfg, story, patch)
+        save_pending(cfg.cache_dir, raw)
+        rebuild_index(story, cfg)
+        if search is not None:
+            search.rebuild(story)
+    except BaseException:
+        _restore_files(snapshot)
+        raise
     return FinalizeResult(chapter, chapter_path, accepted_paths, rejected_paths, warns)
 
 
@@ -720,17 +749,10 @@ def finalize_chapter(
     }
     if draft_doc is not None and draft_doc.meta.get("sources"):
         meta["sources"] = list(draft_doc.meta["sources"])
-    write_doc(chapter_path, Doc(meta, chapter_text + "\n"))
-    story.draft(chapter).unlink(missing_ok=True)
-
     beat_path = story.beats(chapter)
     beat_doc = read_doc(beat_path)
     beat_meta = dict(beat_doc.meta)
     beat_meta["status"] = "final"
-    write_doc(beat_path, Doc(beat_meta, beat_doc.body))
-
-    for patch in accepted:
-        _write_patch(cfg, story, patch)
 
     raw_pending = _load_pending_raw(cfg.cache_dir)
     if skip_state:
@@ -742,9 +764,30 @@ def finalize_chapter(
         }
     else:
         raw_pending.pop(str(chapter), None)
-    save_pending(cfg.cache_dir, raw_pending)
 
-    rebuild_index(story, cfg)
-    if search is not None:
-        search.rebuild(story)
+    draft_path = story.draft(chapter)
+    snapshot = _snapshot_files(
+        [
+            chapter_path,
+            beat_path,
+            draft_path,
+            _pending_path(cfg.cache_dir),
+            story.index_md,
+            *[story.resolve(p.path) for p in accepted],
+        ]
+    )
+    try:
+        write_doc(chapter_path, Doc(meta, chapter_text + "\n"))
+        write_doc(beat_path, Doc(beat_meta, beat_doc.body))
+        for patch in accepted:
+            _write_patch(cfg, story, patch)
+        save_pending(cfg.cache_dir, raw_pending)
+        rebuild_index(story, cfg)
+        if search is not None:
+            search.rebuild(story)
+        # Chỉ xoá nháp sau khi mọi file và index đã ghi thành công.
+        draft_path.unlink(missing_ok=True)
+    except BaseException:
+        _restore_files(snapshot)
+        raise
     return FinalizeResult(chapter, chapter_path, accepted_paths, rejected_paths, warns)
