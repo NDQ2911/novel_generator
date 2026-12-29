@@ -51,7 +51,10 @@ def dump_text(doc: Doc) -> str:
 
 def read_doc(path: Path) -> Doc:
     path = Path(path)
-    text = path.read_text(encoding="utf-8-sig")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise FrontmatterError(f"{path}: không đọc được file UTF-8: {exc}") from exc
     try:
         return parse_text(text)
     except FrontmatterError as exc:

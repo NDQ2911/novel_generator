@@ -67,15 +67,19 @@ def _collect_bible(story: Story) -> tuple[list[IndexEntry], list[IndexEntry]]:
         kind = meta.get("type")
         if kind not in ENTITY_KINDS:
             continue
-        aliases = meta.get("aliases") or []
-        if isinstance(aliases, str):
-            aliases = [aliases]
+        raw_aliases = meta.get("aliases")
+        if isinstance(raw_aliases, str):
+            aliases = [raw_aliases]
+        elif isinstance(raw_aliases, list):
+            aliases = [a for a in raw_aliases if isinstance(a, str) and a.strip()]
+        else:
+            aliases = []
         entities.append(
             IndexEntry(
                 path=rel,
                 kind=str(kind),
                 title=str(meta.get("name") or stem),
-                aliases=[str(a) for a in aliases],
+                aliases=aliases,
                 description=str(meta.get("description") or ""),
             )
         )

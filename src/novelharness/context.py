@@ -69,6 +69,22 @@ class WriteContext:
     language: str = "vi"
 
 
+def _beat_int(story: Story, path: Path, meta: dict, key: str, default):
+    raw = meta.get(key)
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return default
+    if isinstance(raw, bool):
+        raise HarnessError(f"Giá trị '{key}' trong {story.rel(path)} phải là số nguyên: {raw!r}")
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return int(raw.strip())
+        except ValueError:
+            pass
+    raise HarnessError(f"Giá trị '{key}' trong {story.rel(path)} phải là số nguyên: {raw!r}")
+
+
 def load_beat(story: Story, chapter: int) -> BeatInfo:
     path = story.beats(chapter)
     if not path.exists():
@@ -78,16 +94,22 @@ def load_beat(story: Story, chapter: int) -> BeatInfo:
     if not body:
         raise HarnessError(f"Beat chương {chapter} đang rỗng: {story.rel(path)}")
     meta = doc.meta
-    arc_raw = meta.get("arc")
-    arc = int(arc_raw) if arc_raw is not None and str(arc_raw).strip() != "" else None
-    entities_raw = meta.get("entities") or []
+    arc = _beat_int(story, path, meta, "arc", None)
+    target_words = _beat_int(story, path, meta, "target_words", 2000)
+    entities_raw = meta.get("entities")
+    if isinstance(entities_raw, str):
+        entities = [entities_raw.strip()] if entities_raw.strip() else []
+    elif isinstance(entities_raw, list):
+        entities = [x.strip() for x in entities_raw if isinstance(x, str) and x.strip()]
+    else:
+        entities = []
     return BeatInfo(
         chapter=chapter,
         title=str(meta.get("title") or ""),
         pov=str(meta.get("pov") or ""),
-        target_words=int(meta.get("target_words") or 2000),
+        target_words=target_words,
         arc=arc,
-        entities=[str(x) for x in entities_raw],
+        entities=entities,
         status=str(meta.get("status") or "planned"),
         body=body,
     )

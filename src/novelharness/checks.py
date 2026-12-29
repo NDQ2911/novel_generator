@@ -113,6 +113,22 @@ def _windows(text: str, n: int) -> list[str]:
     return out
 
 
+_RAW_COMMON_WORDS = (
+    "minh ban toi ho no chung anh em chi ong ba co chu bac con cha me thay an uong di "
+    "dung nam nhin noi lam ben canh tren duoi truoc sau trong ngoai nha phong cua troi "
+    "dat nuoc lua nguoi chuyen dieu cai chiec viec luc khi sang chieu dem ngay thang tuan "
+    "gio phut that nay kia the sao nao ai gi khong duoc da dang vua moi rat qua cung nhung "
+    "hay hoac neu vi nen lai roi tai bi theo mot hai bon bay tam chin muoi den ve ra vao "
+    "len xuong"
+)
+_COMMON_WORDS = frozenset(normalize_text(w) for w in _RAW_COMMON_WORDS.split())
+
+
+def _name_like(candidate: str) -> bool:
+    tokens = candidate.split()
+    return bool(tokens) and all(tok[:1].isupper() for tok in tokens)
+
+
 def _check_names(text: str, entries: list[IndexEntry]) -> list[Issue]:
     entities = [e for e in entries if e.kind in ENTITY_KINDS]
     valid_raw = {name.casefold() for e in entities for name in [e.title, *e.aliases] if name}
@@ -129,8 +145,22 @@ def _check_names(text: str, entries: list[IndexEntry]) -> list[Issue]:
                 cand_norm = normalize_text(cand)
                 if not cand_norm or cand_norm in seen or cand.casefold() in valid_raw:
                     continue
+                if not _name_like(cand):
+                    continue
+                if cand_norm in _COMMON_WORDS or cand_norm in VI_STOPWORDS:
+                    continue
                 same_sounds = cand_norm == norm and cand.casefold() != name.casefold()
                 near = len(norm) >= 6 and _levenshtein(cand_norm, norm) == 1
+                if near:
+                    cand_tokens = cand_norm.split()
+                    norm_tokens = norm.split()
+                    if len(cand_tokens) != len(norm_tokens):
+                        near = False
+                    else:
+                        for cand_tok, norm_tok in zip(cand_tokens, norm_tokens):
+                            if cand_tok != norm_tok and cand_tok in _COMMON_WORDS and cand_tok not in norm_tokens:
+                                near = False
+                                break
                 if same_sounds or near:
                     seen[cand_norm] = Issue(
                         "code", "ten", cand,
@@ -214,7 +244,13 @@ def run_check(story: Story, cfg: Config, chapter: int, *, client=None, search=No
     draft_doc = read_doc(draft_path)
     draft_text = draft_doc.body.strip()
     style_meta = read_doc(story.resolve("bible/style.md")).meta
-    banned = style_meta.get("banned_words") or []
+    raw_banned = style_meta.get("banned_words")
+    if isinstance(raw_banned, str):
+        banned = [raw_banned]
+    elif isinstance(raw_banned, list):
+        banned = [x for x in raw_banned if isinstance(x, str) and x.strip()]
+    else:
+        banned = []
     issues = deterministic_checks(draft_text, target_words=beat.target_words,
                                   entries=entries, banned_words=banned)
     warnings: list[str] = []
@@ -286,11 +322,41 @@ def render_report(result: CheckResult, context_sources: list[str]) -> str:
 def read_report(path: Path) -> CheckResult:
     doc = read_doc(path)
     meta = doc.meta
-    issues = [Issue(**d) for d in (meta.get("issues") or [])]
+    issues: list[Issue] = []
+    raw_issues = meta.get("issues")
+    if isinstance(raw_issues, list):
+        for item in raw_issues:
+            if not isinstance(item, dict):
+                continue
+            issues.append(
+                Issue(
+                    source=str(item.get("source", "") or ""),
+                    kind=str(item.get("kind", "") or ""),
+                    excerpt=str(item.get("excerpt", "") or ""),
+                    message=str(item.get("message", "") or ""),
+                    suggestion=str(item.get("suggestion", "") or ""),
+                )
+            )
+    raw_chapter = meta.get("chapter")
+    chapter: int | None = None
+    if isinstance(raw_chapter, int) and not isinstance(raw_chapter, bool):
+        chapter = raw_chapter
+    elif isinstance(raw_chapter, str):
+        try:
+            chapter = int(raw_chapter.strip())
+        except ValueError:
+            chapter = None
+    if chapter is None:
+        match = re.search(r"ch-(\d+)\.report\.md$", path.name)
+        chapter = int(match.group(1)) if match else 0
+    raw_warnings = meta.get("warnings")
+    warnings = [w for w in raw_warnings if isinstance(w, str)] if isinstance(raw_warnings, list) else []
+    raw_conclusion = meta.get("conclusion")
+    conclusion = str(raw_conclusion) if raw_conclusion is not None else ""
     return CheckResult(
-        chapter=int(meta.get("chapter")),
-        conclusion=str(meta.get("conclusion")),
+        chapter=chapter,
+        conclusion=conclusion,
         issues=issues,
-        warnings=list(meta.get("warnings") or []),
+        warnings=warnings,
         report_path=path,
     )

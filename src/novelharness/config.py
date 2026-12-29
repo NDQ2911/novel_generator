@@ -67,6 +67,37 @@ class Config:
         return self.providers[model.provider]
 
 
+def _table(data: dict, key: str, config_path: Path) -> dict:
+    value = data.get(key)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"Bảng [{key}] trong {config_path} phải là bảng cấu hình.")
+    return value
+
+
+def _cfg_int(tbl: dict, key: str, default: int, config_path: Path) -> int:
+    if key not in tbl:
+        return default
+    value = tbl[key]
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise ConfigError(
+            f"Giá trị '{key}' trong {config_path} phải là số nguyên (nhận được {value!r})."
+        )
+    return value
+
+
+def _cfg_float(tbl: dict, key: str, default: float, config_path: Path) -> float:
+    if key not in tbl:
+        return default
+    value = tbl[key]
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(
+            f"Giá trị '{key}' trong {config_path} phải là số thực (nhận được {value!r})."
+        )
+    return float(value)
+
+
 def _build_model(role: str, tbl: dict, providers: dict[str, ProviderCfg], config_path: Path) -> ModelRef:
     if not isinstance(tbl, dict):
         raise ConfigError(f"Model '{role}' trong {config_path} phải là bảng cấu hình.")
@@ -84,8 +115,8 @@ def _build_model(role: str, tbl: dict, providers: dict[str, ProviderCfg], config
     return ModelRef(
         provider=str(provider),
         name=str(name),
-        temperature=float(tbl.get("temperature", 0.7)),
-        top_p=float(tbl.get("top_p", 0.95)),
+        temperature=_cfg_float(tbl, "temperature", 0.7, config_path),
+        top_p=_cfg_float(tbl, "top_p", 0.95, config_path),
         stream=bool(tbl.get("stream", False)),
     )
 
@@ -102,28 +133,28 @@ def load_config(root: Path | None = None) -> Config:
     except tomllib.TOMLDecodeError as exc:
         raise ConfigError(f"config.toml không hợp lệ ({config_path}): {exc}") from exc
 
-    story_tbl = data.get("story", {}) or {}
+    story_tbl = _table(data, "story", config_path)
     story_dir = root / str(story_tbl.get("dir", "story"))
     language = str(story_tbl.get("language", "vi"))
 
-    budget_tbl = data.get("budget", {}) or {}
+    budget_tbl = _table(data, "budget", config_path)
     budget = BudgetCfg(
-        context_tokens=int(budget_tbl.get("context_tokens", 12000)),
-        index_tokens=int(budget_tbl.get("index_tokens", 1500)),
-        retrieval_tokens=int(budget_tbl.get("retrieval_tokens", 2500)),
-        lookup_max_files=int(budget_tbl.get("lookup_max_files", 5)),
-        lookup_tokens=int(budget_tbl.get("lookup_tokens", 3000)),
+        context_tokens=_cfg_int(budget_tbl, "context_tokens", 12000, config_path),
+        index_tokens=_cfg_int(budget_tbl, "index_tokens", 1500, config_path),
+        retrieval_tokens=_cfg_int(budget_tbl, "retrieval_tokens", 2500, config_path),
+        lookup_max_files=_cfg_int(budget_tbl, "lookup_max_files", 5, config_path),
+        lookup_tokens=_cfg_int(budget_tbl, "lookup_tokens", 3000, config_path),
     )
 
-    limits_tbl = data.get("limits", {}) or {}
+    limits_tbl = _table(data, "limits", config_path)
     limits = LimitsCfg(
-        max_api_calls_per_command=int(limits_tbl.get("max_api_calls_per_command", 6)),
-        timeout_seconds=int(limits_tbl.get("timeout_seconds", 180)),
-        max_retries=int(limits_tbl.get("max_retries", 2)),
+        max_api_calls_per_command=_cfg_int(limits_tbl, "max_api_calls_per_command", 6, config_path),
+        timeout_seconds=_cfg_int(limits_tbl, "timeout_seconds", 180, config_path),
+        max_retries=_cfg_int(limits_tbl, "max_retries", 2, config_path),
     )
 
     providers: dict[str, ProviderCfg] = {}
-    for pname, ptbl in (data.get("provider", {}) or {}).items():
+    for pname, ptbl in _table(data, "provider", config_path).items():
         if not isinstance(ptbl, dict) or not ptbl.get("base_url"):
             raise ConfigError(
                 f"Provider '{pname}' trong {config_path} cần có 'base_url'."
@@ -134,12 +165,12 @@ def load_config(root: Path | None = None) -> Config:
         )
 
     models: dict[str, ModelRef] = {}
-    for role, tbl in (data.get("model", {}) or {}).items():
+    for role, tbl in _table(data, "model", config_path).items():
         models[role] = _build_model(role, tbl, providers, config_path)
     if "writer" not in models:
         raise ConfigError(f"Thiếu model 'writer' trong bảng [model] của {config_path}.")
 
-    check_tbl = data.get("check", {}) or {}
+    check_tbl = _table(data, "check", config_path)
     check_auto = bool(check_tbl.get("auto", True))
 
     return Config(

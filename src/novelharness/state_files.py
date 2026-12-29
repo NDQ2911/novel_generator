@@ -176,14 +176,18 @@ def add_threads_and_close(
         )
 
     opened: list[str] = []
+    existing = parse_threads("\n".join(lines))
     for raw_text in new_texts:
         clean = re.sub(r"\s+", " ", str(raw_text).strip()).replace("|", "/")
+        if any(t.text == clean and t.opened_chapter == chapter for t in existing):
+            continue
         tid = next_thread_id(parse_threads("\n".join(lines)))
         line = f"- [ ] {tid} | {clean} | mở ở chương {chapter}"
         if lines and lines[-1] == "":
             lines.insert(len(lines) - 1, line)
         else:
             lines.append(line)
+        existing.append(ThreadItem(tid, clean, chapter))
         opened.append(tid)
 
     return "\n".join(lines), opened, warnings
@@ -286,7 +290,9 @@ def add_timeline_milestones(text: str, chapter: int, milestones: list[str]) -> s
         if _TIMELINE_END in line and end is None:
             end = i
     if start is not None and end is not None and start < end:
-        lines[end:end] = new_lines
+        chapter_prefix = f"- [Chương {chapter}] "
+        kept = [line for line in lines[start + 1:end] if not line.strip().startswith(chapter_prefix)]
+        lines[start + 1:end] = [*kept, *new_lines]
         return "\n".join(lines)
     prefix = text.rstrip("\n")
     block = "\n\n" + _TIMELINE_START + "\n" + "\n".join(new_lines) + "\n" + _TIMELINE_END + "\n"
@@ -296,8 +302,23 @@ def add_timeline_milestones(text: str, chapter: int, milestones: list[str]) -> s
 def append_changelog(text: str, chapter: int, bullets: list[str]) -> str:
     if not bullets:
         return text
+    heading = f"## Chương {chapter}"
+    lines = text.split("\n")
+    start = None
+    for i, line in enumerate(lines):
+        if line.strip() == heading:
+            start = i
+            break
+    if start is not None:
+        end = len(lines)
+        for j in range(start + 1, len(lines)):
+            if lines[j].strip().startswith("## "):
+                end = j
+                break
+        section = [heading, *(f"- {_single_line(b)}" for b in bullets), ""]
+        return "\n".join(lines[:start] + section + lines[end:])
     return (
         text.rstrip("\n")
-        + f"\n\n## Chương {chapter}\n"
+        + f"\n\n{heading}\n"
         + "".join(f"- {_single_line(b)}\n" for b in bullets)
     )

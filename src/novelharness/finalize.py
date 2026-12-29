@@ -288,7 +288,9 @@ def build_patches(
     # 1. summary.md
     cur = _read_optional(story, "state/summary.md")
     doc = parse_summary(cur)
+    doc.recent = [(n, t) for n, t in doc.recent if n != chapter]
     doc.recent.append((chapter, proposal.summary))
+    doc.recent.sort(key=lambda item: item[0])
     if len(doc.recent) > MAX_RECENT_CHAPTERS:
         overflow = doc.recent[:-MAX_RECENT_CHAPTERS]
         doc.recent = doc.recent[-MAX_RECENT_CHAPTERS:]
@@ -409,7 +411,69 @@ def _pending_path(cache_dir: Path) -> Path:
     return cache_dir / "state-pending.json"
 
 
-def load_pending(cache_dir: Path) -> dict[str, list[str]]:
+def _proposal_to_dict(proposal: StateProposal) -> dict:
+    return {
+        "chapter": proposal.chapter,
+        "summary": proposal.summary,
+        "events": list(proposal.events),
+        "new_threads": list(proposal.new_threads),
+        "close_threads": list(proposal.close_threads),
+        "state_updates": [list(item) for item in proposal.state_updates],
+        "new_entities": [
+            {
+                "type": entity.type,
+                "ten": entity.ten,
+                "bi_danh": list(entity.bi_danh),
+                "mo_ta": entity.mo_ta,
+            }
+            for entity in proposal.new_entities
+        ],
+        "milestones": list(proposal.milestones),
+    }
+
+
+def _str_list(value) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, str)]
+
+
+def _proposal_from_dict(data: dict, chapter: int) -> StateProposal:
+    raw_summary = data.get("summary")
+    summary = raw_summary if isinstance(raw_summary, str) else ""
+    state_updates: list[tuple[str, str, str]] = []
+    raw_updates = data.get("state_updates")
+    if isinstance(raw_updates, list):
+        for item in raw_updates:
+            if isinstance(item, (list, tuple)) and len(item) == 3 and all(isinstance(x, str) for x in item):
+                state_updates.append((item[0], item[1], item[2]))
+    new_entities: list[NewEntity] = []
+    raw_entities = data.get("new_entities")
+    if isinstance(raw_entities, list):
+        for item in raw_entities:
+            if not isinstance(item, dict):
+                continue
+            etype = item.get("type")
+            ten = item.get("ten")
+            if etype not in ENTITY_KINDS or not isinstance(ten, str):
+                continue
+            mo_ta = item.get("mo_ta")
+            new_entities.append(
+                NewEntity(str(etype), ten, _str_list(item.get("bi_danh")), mo_ta if isinstance(mo_ta, str) else "")
+            )
+    return StateProposal(
+        chapter=chapter,
+        summary=summary.strip(),
+        events=_str_list(data.get("events")),
+        new_threads=_str_list(data.get("new_threads")),
+        close_threads=_str_list(data.get("close_threads")),
+        state_updates=state_updates,
+        new_entities=new_entities,
+        milestones=_str_list(data.get("milestones")),
+    )
+
+
+def _load_pending_raw(cache_dir: Path) -> dict[str, dict]:
     path = _pending_path(cache_dir)
     if not path.exists():
         return {}
@@ -419,15 +483,52 @@ def load_pending(cache_dir: Path) -> dict[str, list[str]]:
         return {}
     if not isinstance(data, dict):
         return {}
-    out: dict[str, list[str]] = {}
+    out: dict[str, dict] = {}
     for key, value in data.items():
         if isinstance(value, list):
-            out[str(key)] = [str(x) for x in value]
+            paths = [str(x) for x in value if isinstance(x, str) and x.strip()]
+            proposal = None
+        elif isinstance(value, dict):
+            raw_paths = value.get("paths")
+            if not isinstance(raw_paths, list):
+                continue
+            paths = [str(x) for x in raw_paths if isinstance(x, str) and x.strip()]
+            raw_proposal = value.get("proposal")
+            proposal = raw_proposal if isinstance(raw_proposal, dict) else None
+        else:
+            continue
+        if not paths:
+            continue
+        out[str(key)] = {"paths": paths, "proposal": proposal}
     return out
 
 
-def save_pending(cache_dir: Path, data: dict[str, list[str]]) -> None:
-    write_text_atomic(_pending_path(cache_dir), json.dumps(data, ensure_ascii=False, indent=2) + "\n")
+def load_pending(cache_dir: Path) -> dict[str, list[str]]:
+    raw = _load_pending_raw(cache_dir)
+    return {key: list(entry["paths"]) for key, entry in raw.items()}
+
+
+def save_pending(cache_dir: Path, data: dict) -> None:
+    normalized: dict[str, dict] = {}
+    for key, value in data.items():
+        if isinstance(value, dict):
+            raw_paths = value.get("paths")
+            paths = (
+                [str(x) for x in raw_paths if isinstance(x, str) and x.strip()]
+                if isinstance(raw_paths, list)
+                else []
+            )
+            raw_proposal = value.get("proposal")
+            proposal = raw_proposal if isinstance(raw_proposal, dict) else None
+        elif isinstance(value, (list, tuple)):
+            paths = [str(x) for x in value if isinstance(x, str) and x.strip()]
+            proposal = None
+        else:
+            continue
+        if not paths:
+            continue
+        normalized[str(key)] = {"paths": paths, "proposal": proposal}
+    write_text_atomic(_pending_path(cache_dir), json.dumps(normalized, ensure_ascii=False, indent=2) + "\n")
 
 
 def pending_warning(cache_dir: Path) -> str | None:
@@ -452,6 +553,89 @@ def _write_patch(cfg: Config, story: Story, patch: FilePatch) -> None:
     write_text_atomic(target, patch.new_text)
 
 
+def _finalize_state_only(
+    story: Story,
+    cfg: Config,
+    chapter: int,
+    *,
+    client=None,
+    yes: bool = False,
+    confirm: Callable[[FilePatch], bool] | None = None,
+    out: Callable[[str], None] = print,
+    today: str,
+    search=None,
+) -> FinalizeResult:
+    chapter_path = story.chapter(chapter)
+    if not chapter_path.exists():
+        raise HarnessError(f"Chưa có chương chính thức {chapter}: {story.rel(chapter_path)}")
+    chapter_text = read_doc(chapter_path).body.strip()
+
+    raw = _load_pending_raw(cfg.cache_dir)
+    entry = raw.get(str(chapter))
+    if entry is None:
+        return FinalizeResult(
+            chapter,
+            chapter_path,
+            [],
+            [],
+            [f"Không có state nào đang chờ cho chương {chapter}."],
+        )
+
+    pending_paths = list(entry["paths"])
+    snapshot = entry.get("proposal")
+    proposal_dict_for_pending = snapshot
+
+    if snapshot is not None:
+        proposal = _proposal_from_dict(snapshot, chapter)
+        patches, warns = build_patches(
+            story, cfg, chapter, proposal, chapter_text, client=client, today=today
+        )
+        pending_set = set(pending_paths)
+        patches = [patch for patch in patches if patch.path in pending_set]
+    else:
+        if client is None:
+            raise ConfigError("Cần client model cho --state-only khi chưa có đề xuất state đã lưu.")
+        summary_text = generate_summary(story, cfg, chapter, chapter_text, client=client)
+        proposal = generate_state_proposal(
+            story,
+            cfg,
+            chapter,
+            chapter_text=chapter_text,
+            summary_text=summary_text,
+            client=client,
+        )
+        patches, warns = build_patches(
+            story, cfg, chapter, proposal, chapter_text, client=client, today=today
+        )
+        proposal_dict_for_pending = _proposal_to_dict(proposal)
+        if set(pending_paths) != set(STATE_FILES):
+            pending_set = set(pending_paths)
+            patches = [patch for patch in patches if patch.path in pending_set]
+
+    accepted: list[FilePatch] = []
+    rejected: list[FilePatch] = []
+    for patch in patches:
+        out(render_patch_diff(patch))
+        ok = yes or (confirm is not None and bool(confirm(patch)))
+        (accepted if ok else rejected).append(patch)
+
+    for patch in accepted:
+        _write_patch(cfg, story, patch)
+
+    accepted_paths = [p.path for p in accepted]
+    rejected_paths = [p.path for p in rejected]
+    raw = _load_pending_raw(cfg.cache_dir)
+    if rejected_paths:
+        raw[str(chapter)] = {"paths": rejected_paths, "proposal": proposal_dict_for_pending}
+    else:
+        raw.pop(str(chapter), None)
+    save_pending(cfg.cache_dir, raw)
+    rebuild_index(story, cfg)
+    if search is not None:
+        search.rebuild(story)
+    return FinalizeResult(chapter, chapter_path, accepted_paths, rejected_paths, warns)
+
+
 def finalize_chapter(
     story: Story,
     cfg: Config,
@@ -470,18 +654,24 @@ def finalize_chapter(
         raise HarnessError("Không thể dùng đồng thời --skip-state và --state-only.")
     today = today or date.today().isoformat()
 
-    draft_doc = None
     if state_only:
-        chapter_path = story.chapter(chapter)
-        if not chapter_path.exists():
-            raise HarnessError(f"Chưa có chương chính thức {chapter}: {story.rel(chapter_path)}")
-        chapter_text = read_doc(chapter_path).body.strip()
-    else:
-        draft_path = story.draft(chapter)
-        if not draft_path.exists():
-            raise HarnessError(f"Chưa có bản nháp chương {chapter}: {story.rel(draft_path)}")
-        draft_doc = read_doc(draft_path)
-        chapter_text = draft_doc.body.strip()
+        return _finalize_state_only(
+            story,
+            cfg,
+            chapter,
+            client=client,
+            yes=yes,
+            confirm=confirm,
+            out=out,
+            today=today,
+            search=search,
+        )
+
+    draft_path = story.draft(chapter)
+    if not draft_path.exists():
+        raise HarnessError(f"Chưa có bản nháp chương {chapter}: {story.rel(draft_path)}")
+    draft_doc = read_doc(draft_path)
+    chapter_text = draft_doc.body.strip()
 
     beat = load_beat(story, chapter)
 
@@ -490,6 +680,7 @@ def finalize_chapter(
     warns: list[str] = []
 
     # Phase A: propose state and collect confirmation; nothing is written yet.
+    proposal: StateProposal | None = None
     if not skip_state:
         if client is None:
             raise ConfigError("Cần client model cho finalize (trừ --skip-state).")
@@ -515,20 +706,6 @@ def finalize_chapter(
     warns = list(warns)
 
     # Phase B: write.
-    if state_only:
-        for patch in accepted:
-            _write_patch(cfg, story, patch)
-        pending = load_pending(cfg.cache_dir)
-        if rejected_paths:
-            pending[str(chapter)] = rejected_paths
-        else:
-            pending.pop(str(chapter), None)
-        save_pending(cfg.cache_dir, pending)
-        rebuild_index(story, cfg)
-        if search is not None:
-            search.rebuild(story)
-        return FinalizeResult(chapter, story.chapter(chapter), accepted_paths, rejected_paths, warns)
-
     chapter_path = story.chapter(chapter)
     if chapter_path.exists():
         backup_file(cfg.cache_dir, chapter_path)
@@ -555,14 +732,17 @@ def finalize_chapter(
     for patch in accepted:
         _write_patch(cfg, story, patch)
 
-    pending = load_pending(cfg.cache_dir)
+    raw_pending = _load_pending_raw(cfg.cache_dir)
     if skip_state:
-        pending[str(chapter)] = list(STATE_FILES)
+        raw_pending[str(chapter)] = {"paths": list(STATE_FILES), "proposal": None}
     elif rejected_paths:
-        pending[str(chapter)] = rejected_paths
+        raw_pending[str(chapter)] = {
+            "paths": rejected_paths,
+            "proposal": _proposal_to_dict(proposal) if proposal is not None else None,
+        }
     else:
-        pending.pop(str(chapter), None)
-    save_pending(cfg.cache_dir, pending)
+        raw_pending.pop(str(chapter), None)
+    save_pending(cfg.cache_dir, raw_pending)
 
     rebuild_index(story, cfg)
     if search is not None:

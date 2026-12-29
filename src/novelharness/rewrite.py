@@ -19,6 +19,26 @@ from .writer import WriteResult, count_words
 TRUNCATION_WARNING = "Chương có thể bị cắt vì chạm trần token đầu ra (finish_reason=length)."
 
 
+def _safe_source_path(story: Story, rel: object):
+    if not isinstance(rel, str) or not rel.strip():
+        return None
+    if "\\" in rel or ":" in rel or rel.startswith("/"):
+        return None
+    if ".." in rel.split("/"):
+        return None
+    if not (rel.startswith("bible/") or rel.startswith("outline/")):
+        return None
+    path = story.resolve(rel)
+    try:
+        resolved = path.resolve()
+        root = story.root.resolve()
+    except (OSError, ValueError):
+        return None
+    if not resolved.is_relative_to(root):
+        return None
+    return path
+
+
 def _format_issues(issues: list[Issue]) -> str:
     lines = []
     for issue in issues:
@@ -68,11 +88,15 @@ def rewrite_chapter(
             continue
         if rel in ctx.all_sources:
             continue
-        if not (rel.startswith("bible/") or rel.startswith("outline/")):
+        path = _safe_source_path(story, rel)
+        if path is None:
+            ctx.warnings.append(f"Bỏ qua nguồn không hợp lệ: {rel}")
             continue
-        path = story.resolve(rel)
         if not path.exists():
             ctx.warnings.append(f"Không tìm thấy file nguồn cũ: {rel}")
+            continue
+        if not path.is_file():
+            ctx.warnings.append(f"Bỏ qua nguồn không hợp lệ: {rel}")
             continue
         ctx = append_lookup_ref(ctx, rel, read_doc(path).body, max_total_tokens=cfg.budget.lookup_tokens)
 
