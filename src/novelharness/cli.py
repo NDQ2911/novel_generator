@@ -11,7 +11,7 @@ import httpx
 
 from .beats import suggest_beats
 from .checks import run_check
-from .config import Config, load_config
+from .config import Config, load_config, load_dotenv
 from .context import build_base_context, render_context_summary
 from .errors import HarnessError, StateProposalError
 from .finalize import FilePatch, finalize_chapter, pending_warning
@@ -313,6 +313,7 @@ def main(argv: list[str] | None = None) -> int:
     _force_utf8_stdio()
     args = build_parser().parse_args(argv)
     root = Path(args.root).resolve() if args.root else Path.cwd()
+    load_dotenv(root)
     handler = _COMMANDS[args.command]
     try:
         return handler(root, args)

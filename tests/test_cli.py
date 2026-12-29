@@ -73,6 +73,27 @@ def test_cli_end_to_end_with_fake_client(tmp_path, monkeypatch, capsys):
     assert "bible/characters/lam-thanh.md" in capsys.readouterr().out
 
 
+def test_cli_loads_dotenv_from_project_root(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(cli, "_check_ollama", lambda url: "ok")
+    assert cli.main(["--root", str(tmp_path), "init"]) == 0
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    (tmp_path / ".env").write_text('# key local\nGEMINI_API_KEY="from-dotenv"\n', "utf-8")
+    capsys.readouterr()
+    assert cli.main(["--root", str(tmp_path), "doctor"]) == 0
+    out = capsys.readouterr().out
+    assert "GEMINI_API_KEY: đã đặt" in out
+    assert os.environ.get("GEMINI_API_KEY") == "from-dotenv"
+
+
+def test_cli_dotenv_does_not_override_existing_env(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "_check_ollama", lambda url: "ok")
+    assert cli.main(["--root", str(tmp_path), "init"]) == 0
+    monkeypatch.setenv("GEMINI_API_KEY", "from-env")
+    (tmp_path / ".env").write_text("GEMINI_API_KEY=from-dotenv\n", "utf-8")
+    assert cli.main(["--root", str(tmp_path), "doctor"]) == 0
+    assert os.environ["GEMINI_API_KEY"] == "from-env"
+
+
 def test_cli_help_survives_non_utf8_stdio():
     # Windows: khi stdout bị chuyển hướng, Python mặc định dùng code page (vd cp1252)
     # không mã hoá được tiếng Việt trong --help -> phải tự chuyển sang UTF-8.

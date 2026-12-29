@@ -27,8 +27,32 @@ python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
 ollama pull qwen2.5:3b-instruct
 ollama pull bge-m3
-$env:GEMINI_API_KEY = "..."        # hoặc OPENROUTER_API_KEY và sửa config.toml
+Copy-Item .env.example .env        # rồi mở .env và điền API key
 ```
+
+### Cấu hình API key bằng file `.env`
+
+Tạo file `.env` ở thư mục gốc dự án (có thể sao chép từ `.env.example`):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Mở `.env` và điền key cần dùng:
+
+```dotenv
+GEMINI_API_KEY=...
+OPENROUTER_API_KEY=...
+```
+
+- `.env` đã được thêm vào `.gitignore` nên **không bao giờ bị commit** lên Git.
+- CLI `novel` tự động đọc `.env` ở thư mục gốc dự án (hoặc thư mục truyền qua
+  `--root`) trước mỗi lệnh.
+- Biến môi trường đã đặt sẵn trong shell (ví dụ `$env:GEMINI_API_KEY = "..."`)
+  được ưu tiên hơn giá trị trong `.env`.
+- Chỉ cần điền key của provider bạn dùng; mặc định là `GEMINI_API_KEY` (Gemini).
+  Nếu chuyển `[model]` sang OpenRouter trong `config.toml` thì điền
+  `OPENROUTER_API_KEY`.
 
 Mặc định `config.toml` dùng:
 
@@ -227,8 +251,8 @@ Nếu thiếu marker, harness tự thêm khối ở cuối file.
   → premise/state; không bao giờ cắt beat, văn phong, quy tắc, đuôi chương trước.
   Nếu phần tối thiểu vẫn vượt → dừng với `ContextBudgetError`.
 - Tên model free tier thay đổi theo thời gian — sửa `[model]` trong `config.toml`,
-  không cần đổi code. Không bao giờ ghi API key vào file nào; key chỉ đọc từ biến
-  môi trường.
+  không cần đổi code. Không bao giờ ghi API key vào file được commit; key chỉ đọc
+  từ biến môi trường hoặc file `.env` cục bộ (đã nằm trong `.gitignore`).
 - Tác giả sửa tay file trong `story/` bất cứ lúc nào — lần dùng kế tiếp, mục lục và
   chỉ mục tìm kiếm tự làm mới theo dấu vân tay file.
 
@@ -257,8 +281,9 @@ Sau khi cài đặt với API free thật + Ollama thật, chạy thử:
 ## Khắc phục sự cố
 
 - **Thiếu env key** — `doctor` và lệnh gọi model báo `Thiếu biến môi trường ...`;
-  đặt `GEMINI_API_KEY` (hoặc `OPENROUTER_API_KEY`) rồi chạy lại. Key không bao giờ
-  được ghi vào log.
+  điền `GEMINI_API_KEY` (hoặc `OPENROUTER_API_KEY`) vào `.env` ở thư mục gốc dự án
+  (tạo bằng `Copy-Item .env.example .env`) hoặc đặt biến môi trường trong shell, rồi
+  chạy lại. `.env` đã nằm trong `.gitignore`; key không bao giờ được ghi vào log.
 - **Ollama chưa chạy** — `doctor` báo `không kết nối được`; khi viết, tìm kiếm ngữ
   nghĩa tự bỏ qua và fallback BM25 (kèm cảnh báo); `check` tự bỏ qua phần model local
   và vẫn báo các lỗi kiểm tra bằng code; `finalize` cần model `summary`/`state` nên
