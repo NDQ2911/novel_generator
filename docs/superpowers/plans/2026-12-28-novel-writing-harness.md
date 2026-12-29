@@ -1743,3 +1743,15 @@ git commit -m "docs: usage guide and approved spec status"
 - [x] `state_files.py` + `context.py`: `stale_thread_warnings`, cảnh báo mối dây mở quá ngưỡng.
 - [x] Test: `tests/test_phase1.py` (9 test); full suite 87 passed.
 
+### Addendum Đợt 2 (bằng chứng state, reader audit, hạn mối dây)
+
+- [x] `finalize.py`: `StateProposal.evidence` / `FilePatch.evidence` từ `bang_chung`; kiểm tra
+  trích đoạn có trong chương (cảnh báo nếu thiếu), in `Bằng chứng: "..."` trong diff, giữ
+  trong snapshot pending.
+- [x] `checks.py` + config + prompt: `--reader`, `build_reader_message`, `READER_KINDS`,
+  `run_check(..., reader=False)`, `prompts/reader.md`, model `reader` (fallback từ `check`),
+  `PROMPT_NAMES` 8 file, nguồn lỗi `reader`, lỗi reader chỉ thành cảnh báo.
+- [x] `state_files.py`: `ThreadItem.han_chuong`, parse/render `hạn chương N` tương thích
+  ngược, giữ hạn khi đóng, `stale_thread_warnings` báo quá hạn.
+- [x] Test: `tests/test_phase2.py` (7 test); full suite 94 passed.
+

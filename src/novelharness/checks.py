@@ -27,6 +27,7 @@ MODEL_KINDS = (
     "mau_thuan", "ten", "pov", "thieu_beat", "lap",
     "nhan_thuc", "thoi_gian", "vat_pham",
 )
+READER_KINDS = ("kho_hieu", "roi_ram", "lac_nhip", "khac")
 
 _META_PATTERNS = (
     r"\btrong chương này\b",
@@ -348,7 +349,41 @@ def build_check_message(story: Story, chapter: int, draft_text: str, entries: li
     )
 
 
-def run_check(story: Story, cfg: Config, chapter: int, *, client=None, search=None) -> CheckResult:
+def build_reader_message(story: Story, chapter: int, draft_text: str) -> str:
+    """Ngữ cảnh cho reader audit: chỉ tóm tắt, đuôi chương trước và bản nháp."""
+    summary_body = ""
+    if story.resolve("state/summary.md").exists():
+        summary_body = read_doc(story.resolve("state/summary.md")).body.strip()
+    summary_text = tail_text(summary_body, 700) if summary_body else "(không có)"
+
+    previous_text = "(không có)"
+    if chapter > 1:
+        prev_file = story.chapter(chapter - 1)
+        if prev_file.exists():
+            prev_body = read_doc(prev_file).body.strip()
+            if prev_body:
+                previous_text = (
+                    f"<!-- nguồn: {story.rel(prev_file)} -->\n"
+                    + tail_text(prev_body, 700)
+                )
+    return (
+        f"<tom_tat_truyen>\n{summary_text}\n</tom_tat_truyen>\n\n"
+        f"<doan_truoc>\n{previous_text}\n</doan_truoc>\n\n"
+        f"<chuong_nhap>\n{draft_text.strip()}\n</chuong_nhap>\n\n"
+        "Đọc chương nháp như một độc giả chưa biết trước điều gì ngoài tóm tắt và đoạn "
+        "trước; chỉ ra chỗ khó hiểu, rối rắm hoặc lạc nhịp và trả về đúng JSON theo hệ thống."
+    )
+
+
+def run_check(
+    story: Story,
+    cfg: Config,
+    chapter: int,
+    *,
+    client=None,
+    search=None,
+    reader: bool = False,
+) -> CheckResult:
     draft_path = story.draft(chapter)
     if not draft_path.exists():
         raise HarnessError(f"Chưa có bản nháp chương {chapter}: {story.rel(draft_path)}")
@@ -408,6 +443,31 @@ def run_check(story: Story, cfg: Config, chapter: int, *, client=None, search=No
                                     str(item.get("van_de", "")), str(item.get("goi_y", ""))))
         except (JsonParseError, ProviderError, ConfigError) as e:
             warnings.append(f"Bỏ qua kiểm tra bằng model: {e}")
+
+    if reader:
+        if client is None:
+            warnings.append("Bỏ qua kiểm tra độc giả: không có client.")
+        else:
+            try:
+                cfg.require_model("reader")
+                messages = [
+                    {"role": "system", "content": load_prompt(cfg.root, "reader")},
+                    {"role": "user", "content": build_reader_message(story, chapter, draft_text)},
+                ]
+                result = client.chat("reader", messages, max_tokens=800, stream=False)
+                data = extract_json(result.text)
+                if not isinstance(data, dict) or data.get("ket_luan") not in {"ok", "can_sua"} \
+                        or not isinstance(data.get("loi"), list):
+                    raise JsonParseError("Phản hồi độc giả không đúng cấu trúc JSON yêu cầu.")
+                for item in data["loi"][:5]:
+                    if not isinstance(item, dict):
+                        continue
+                    loai = item.get("loai")
+                    kind = loai if loai in READER_KINDS else "khac"
+                    issues.append(Issue("reader", kind, str(item.get("trich_doan", ""))[:200],
+                                        str(item.get("van_de", "")), str(item.get("goi_y", ""))))
+            except (JsonParseError, ProviderError, ConfigError) as e:
+                warnings.append(f"Bỏ qua kiểm tra độc giả: {e}")
 
     conclusion = "can_sua" if issues else "ok"
     result_obj = CheckResult(chapter, conclusion, issues, warnings)

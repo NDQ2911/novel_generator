@@ -69,7 +69,7 @@ Kiểm tra cấu hình và kết nối:
 .venv\Scripts\novel doctor
 ```
 
-`doctor` in trạng thái `config.toml`, đủ 7 prompt trong `prompts/`, trạng thái biến
+`doctor` in trạng thái `config.toml`, đủ 8 prompt trong `prompts/`, trạng thái biến
 môi trường của từng model, và kết nối tới Ollama. Nếu thiếu key của `writer`,
 `doctor` trả mã lỗi 1.
 
@@ -131,6 +131,7 @@ Tất cả lệnh chạy tại thư mục gốc dự án (hoặc thêm `--root`)
 
    ```powershell
    novel check --chapter 1            # kiểm tra rẻ bằng code + model local
+   novel check --chapter 1 --reader   # thêm một lượt đọc như độc giả (tuỳ chọn)
    novel check --chapter 1 --rewrite  # kiểm tra rồi viết lại nếu có lỗi
    novel rewrite --chapter 1          # chỉ viết lại theo lỗi trong báo cáo
    novel rewrite --chapter 1 --force  # viết lại dù không có lỗi
@@ -146,6 +147,13 @@ Tất cả lệnh chạy tại thư mục gốc dự án (hoặc thêm `--root`)
    cảnh báo mối dây mở quá lâu (`[check] stale_thread_chapters`, mặc định 15 chương).
    Cảnh báo không làm kết luận thành `can_sua` và không tự kích hoạt viết lại.
 
+   `--reader` gọi thêm model role `reader` (mặc định trỏ cùng model Ollama với
+   `check`; config cũ thiếu role này tự fallback sang `check`). Lượt đọc chỉ thấy
+   tóm tắt truyện, đuôi chương trước và bản nháp (không thấy rules/beat/outline)
+   để báo các lỗi `kho_hieu`, `roi_ram`, `lac_nhip` như một độc giả thật. Lỗi của
+   lượt đọc được ghi vào báo cáo với nguồn `reader`; nếu model lỗi/trả JSON hỏng
+   thì chỉ thành cảnh báo và không chặn kết quả kiểm tra chính.
+
 7. **Đọc, sửa nháp, rồi chốt**
 
    ```powershell
@@ -156,9 +164,11 @@ Tất cả lệnh chạy tại thư mục gốc dự án (hoặc thêm `--root`)
    `finalize` gồm 2 pha:
    - **Pha A** (chưa ghi file nào): model local tóm tắt chương (80–150 từ), rồi đề
      xuất JSON cập nhật trạng thái (tóm tắt, sự kiện, mối dây mở/đóng, thay đổi
-     trạng thái nhân vật, thực thể mới, mốc thời gian). Harness dựng diff cho từng
-     nhóm và hỏi bạn từng nhóm. Nếu model trả JSON hỏng, in phản hồi thô và dừng —
-     chưa có gì bị ghi.
+     trạng thái nhân vật, thực thể mới, mốc thời gian, và tuỳ chọn `bang_chung`
+     trích nguyên văn câu trong chương làm bằng chứng). Harness dựng diff cho từng
+     nhóm, in kèm dòng `Bằng chứng: "..."` nếu có, và hỏi bạn từng nhóm. Câu bằng
+     chứng không tìm thấy trong chương sẽ có cảnh báo (không chặn). Nếu model trả
+     JSON hỏng, in phản hồi thô và dừng — chưa có gì bị ghi.
    - **Pha B**: chuyển nháp thành `ch-001.md` (`status: final`), đánh dấu beat
      `final`, áp các nhóm patch bạn đã nhận, dựng lại `story/index.md` và chỉ mục
      tìm kiếm. Nhóm bị từ chối không được ghi; đường dẫn của nó nằm trong
@@ -199,11 +209,15 @@ nó chỉ tạo **stub** mới với `status: draft` để bạn tự bổ sung.
 
   ```markdown
   - [ ] T1 | Ai gửi lá thư? | mở ở chương 2
-  - [x] T2 | Mất tích ở bến cảng | mở ở chương 1 | đóng ở chương 4
+  - [ ] T2 | Bức ảnh cũ | mở ở chương 1 | hạn chương 6
+  - [x] T3 | Mất tích ở bến cảng | mở ở chương 1 | đóng ở chương 4
   ```
 
   ID `T<n>` do harness cấp (max + 1). Khi finalize, `day_dong` phải chép đúng ID;
-  ID không tồn tại hoặc đã đóng bị loại kèm cảnh báo.
+  ID không tồn tại hoặc đã đóng bị loại kèm cảnh báo. Hạn chót là tuỳ chọn: thêm
+  `| hạn chương N` (parser cũng nhận `han_chuong N` / `han chuong N`); dòng cũ
+  không có hạn vẫn đọc/ghi y hệt. Mối dây còn mở quá `N` sẽ được cảnh báo
+  `đã quá hạn chương ...` trong `context`/`write`/`check`, giữ nguyên khi đóng.
 - **`character-states.md`** — mỗi nhân vật một mục `### <Tên>` với đúng 6 trường:
 
   ```markdown

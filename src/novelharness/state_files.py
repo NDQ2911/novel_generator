@@ -106,27 +106,53 @@ class ThreadItem:
     text: str
     opened_chapter: int
     closed_chapter: int | None = None
+    han_chuong: int | None = None
 
 
-_THREAD_RE = re.compile(
-    r"^- \[( |x)\] (T\d+) \| (.+?) \| mở ở chương (\d+)(?: \| đóng ở chương (\d+))?$"
-)
+_THREAD_HEAD_RE = re.compile(r"^- \[( |x)\] (T\d+) \| (.+?) \| mở ở chương (\d+)(.*)$")
+_THREAD_CLOSED_RE = re.compile(r"^đóng ở chương (\d+)$")
+_THREAD_DEADLINE_RE = re.compile(r"^(?:hạn chương|han[_ ]chuong)\s*:?\s*(\d+)$", re.IGNORECASE)
+
+
+def _parse_thread_line(raw: str) -> ThreadItem | None:
+    m = _THREAD_HEAD_RE.match(raw.strip())
+    if not m:
+        return None
+    closed: int | None = None
+    deadline: int | None = None
+    tail = m.group(5).strip()
+    if tail:
+        if not tail.startswith("|"):
+            return None
+        tail = tail[1:].strip()
+        for segment in tail.split("|"):
+            part = segment.strip()
+            if not part:
+                return None
+            cm = _THREAD_CLOSED_RE.match(part)
+            if cm and closed is None:
+                closed = int(cm.group(1))
+                continue
+            dm = _THREAD_DEADLINE_RE.match(part)
+            if dm and deadline is None:
+                deadline = int(dm.group(1))
+                continue
+            return None
+    return ThreadItem(
+        thread_id=m.group(2),
+        text=m.group(3),
+        opened_chapter=int(m.group(4)),
+        closed_chapter=closed,
+        han_chuong=deadline,
+    )
 
 
 def parse_threads(text: str) -> list[ThreadItem]:
     items: list[ThreadItem] = []
     for raw in text.split("\n"):
-        m = _THREAD_RE.match(raw.strip())
-        if not m:
-            continue
-        items.append(
-            ThreadItem(
-                thread_id=m.group(2),
-                text=m.group(3),
-                opened_chapter=int(m.group(4)),
-                closed_chapter=int(m.group(5)) if m.group(5) else None,
-            )
-        )
+        item = _parse_thread_line(raw)
+        if item is not None:
+            items.append(item)
     return items
 
 
@@ -135,6 +161,8 @@ def _render_thread(item: ThreadItem) -> str:
     line = f"- [{box}] {item.thread_id} | {item.text} | mở ở chương {item.opened_chapter}"
     if item.closed_chapter is not None:
         line += f" | đóng ở chương {item.closed_chapter}"
+    if item.han_chuong is not None:
+        line += f" | hạn chương {item.han_chuong}"
     return line
 
 
@@ -159,6 +187,11 @@ def stale_thread_warnings(text: str, *, current_chapter: int, threshold: int) ->
     for item in parse_threads(text):
         if item.closed_chapter is not None:
             continue
+        if item.han_chuong is not None and current_chapter > item.han_chuong:
+            warnings.append(
+                f"Mối dây {item.thread_id} đã quá hạn chương {item.han_chuong} "
+                f"(hiện chương {current_chapter}) — {item.text}"
+            )
         age = current_chapter - item.opened_chapter
         if age >= threshold:
             warnings.append(
@@ -177,19 +210,19 @@ def add_threads_and_close(
     for tid in close_ids:
         found = None
         for i, raw in enumerate(lines):
-            m = _THREAD_RE.match(raw.strip())
-            if m and m.group(2) == tid:
-                found = (i, m)
+            item = _parse_thread_line(raw)
+            if item is not None and item.thread_id == tid:
+                found = (i, raw.strip(), item)
                 break
         if found is None:
             warnings.append(f"Không tìm thấy mối dây {tid}.")
             continue
-        i, m = found
-        if m.group(1) == "x":
+        i, raw_line, item = found
+        if item.closed_chapter is not None or raw_line.startswith("- [x] "):
             warnings.append(f"Mối dây {tid} đã đóng.")
             continue
-        lines[i] = (
-            f"- [x] {tid} | {m.group(3)} | mở ở chương {m.group(4)} | đóng ở chương {chapter}"
+        lines[i] = _render_thread(
+            ThreadItem(item.thread_id, item.text, item.opened_chapter, chapter, item.han_chuong)
         )
 
     opened: list[str] = []

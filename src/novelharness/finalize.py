@@ -5,7 +5,7 @@ from __future__ import annotations
 import difflib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Callable
@@ -74,6 +74,7 @@ class StateProposal:
     state_updates: list[tuple[str, str, str]]
     new_entities: list[NewEntity]
     milestones: list[str]
+    evidence: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -83,6 +84,7 @@ class FilePatch:
     old_text: str | None
     new_text: str
     description: str
+    evidence: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -157,6 +159,14 @@ def parse_state_json(raw: str, chapter: int) -> StateProposal:
             mo_ta = item.get("mo_ta")
             new_entities.append(NewEntity(etype, ten.strip(), aliases, mo_ta.strip() if isinstance(mo_ta, str) else ""))
 
+    raw_evidence = data.get("bang_chung")
+    if isinstance(raw_evidence, str):
+        evidence = [raw_evidence.strip()] if raw_evidence.strip() else []
+    elif isinstance(raw_evidence, list):
+        evidence = [x.strip() for x in raw_evidence if isinstance(x, str) and x.strip()]
+    else:
+        evidence = []
+
     return StateProposal(
         chapter=chapter,
         summary=summary.strip(),
@@ -166,6 +176,7 @@ def parse_state_json(raw: str, chapter: int) -> StateProposal:
         state_updates=state_updates,
         new_entities=new_entities,
         milestones=milestones,
+        evidence=evidence,
     )
 
 
@@ -284,6 +295,11 @@ def build_patches(
     today = today or date.today().isoformat()
     warns: list[str] = []
     patches: list[FilePatch] = []
+    chapter_norm = re.sub(r"\s+", " ", chapter_text).strip().casefold()
+    for quote in proposal.evidence:
+        q = re.sub(r"\s+", " ", quote).strip()
+        if q and q.casefold() not in chapter_norm:
+            warns.append(f'Bằng chứng không tìm thấy trong chương: "{q}"')
 
     # 1. summary.md
     cur = _read_optional(story, "state/summary.md")
@@ -387,6 +403,10 @@ def build_patches(
         )
 
     patches.extend(stub_patches)
+    if proposal.evidence:
+        evidence = list(proposal.evidence)
+        for patch in patches:
+            patch.evidence = evidence
     return patches, warns
 
 
@@ -394,6 +414,9 @@ def render_patch_diff(patch: FilePatch) -> str:
     old = [] if patch.old_text is None else patch.old_text.splitlines()
     new = patch.new_text.splitlines()
     header = f"[{patch.group}] {patch.description} — {patch.path}"
+    lines = [header]
+    for quote in patch.evidence:
+        lines.append(f'  Bằng chứng: "{quote}"')
     fromfile = "/dev/null" if patch.old_text is None else f"a/{patch.path}"
     diff = list(
         difflib.unified_diff(
@@ -404,7 +427,7 @@ def render_patch_diff(patch: FilePatch) -> str:
             lineterm="",
         )
     )
-    return "\n".join([header, *diff])
+    return "\n".join([*lines, *diff])
 
 
 def _pending_path(cache_dir: Path) -> Path:
@@ -429,6 +452,7 @@ def _proposal_to_dict(proposal: StateProposal) -> dict:
             for entity in proposal.new_entities
         ],
         "milestones": list(proposal.milestones),
+        "bang_chung": list(proposal.evidence),
     }
 
 
@@ -470,6 +494,7 @@ def _proposal_from_dict(data: dict, chapter: int) -> StateProposal:
         state_updates=state_updates,
         new_entities=new_entities,
         milestones=_str_list(data.get("milestones")),
+        evidence=_str_list(data.get("bang_chung")),
     )
 
 

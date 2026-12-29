@@ -27,6 +27,7 @@ api_key_env = ""
 writer = { provider = "gemini", name = "gemini-2.5-flash", temperature = 0.9, top_p = 0.95, stream = true }
 lookup = { provider = "gemini", name = "gemini-2.5-flash-lite", temperature = 0.0 }
 check  = { provider = "ollama", name = "qwen2.5:3b-instruct", temperature = 0.0 }
+reader = { provider = "ollama", name = "qwen2.5:3b-instruct", temperature = 0.0 }
 summary = { provider = "ollama", name = "qwen2.5:3b-instruct", temperature = 0.2 }
 state  = { provider = "ollama", name = "qwen2.5:3b-instruct", temperature = 0.2 }
 embed  = { provider = "ollama", name = "bge-m3" }
@@ -66,6 +67,12 @@ DEFAULT_PROMPTS: dict[str, str] = {
         "- Tối đa 8 lỗi nghiêm trọng nhất; nếu không có lỗi trả về {\"ket_luan\": \"ok\", \"loi\": []}.\n"
         "- Không nhận xét chung về văn phong; không giải thích ngoài JSON."
     ),
+    "reader": (
+        "Bạn là một độc giả khó tính vừa đọc bản nháp chương này. Chỉ dựa trên tóm tắt truyện, đoạn cuối chương trước và chương nháp được cung cấp (không có quy tắc hay outline), hãy chỉ ra những chỗ khó hiểu, rối rắm, lạc nhịp hoặc thiếu móc nối khiến người đọc khó theo dõi.\n"
+        "Chỉ trả về đúng một JSON dạng: {\"ket_luan\": \"ok\" hoặc \"can_sua\", \"loi\": [{\"loai\": \"kho_hieu|roi_ram|lac_nhip|khac\", \"trich_doan\": \"...\", \"van_de\": \"...\", \"goi_y\": \"...\"}]}.\n"
+        "- Tối đa 5 góp ý đáng kể nhất; nếu ổn trả về {\"ket_luan\": \"ok\", \"loi\": []}.\n"
+        "- Không nhận xét lỗi chính tả vặt, không giải thích ngoài JSON."
+    ),
     "rewrite": (
         "Bạn là tiểu thuyết gia đang sửa lại một chương nháp. Giữ nguyên cốt truyện và các beat đã cho, chỉ sửa các lỗi được liệt kê và những chỗ trái canon trong hồ sơ.\n"
         "- Không thêm sự kiện mới ngoài beat.\n"
@@ -84,10 +91,12 @@ DEFAULT_PROMPTS: dict[str, str] = {
         "  \"day_dong\": [\"ID mối dây đang mở cần đóng, chép đúng ID từ threads.md\"],\n"
         "  \"trang_thai_thay_doi\": [{\"nhan_vat\": \"...\", \"truong\": \"...\", \"gia_tri_moi\": \"...\"}],\n"
         "  \"thuc_the_moi\": [{\"type\": \"character|location|item|faction\", \"ten\": \"...\", \"bi_danh\": [], \"mo_ta\": \"...\"}],\n"
-        "  \"moc_thoi_gian\": [\"mốc thời gian\"]\n"
+        "  \"moc_thoi_gian\": [\"mốc thời gian\"],\n"
+        "  \"bang_chung\": [\"câu trích nguyên văn trong chương làm bằng chứng (tuỳ chọn)\"]\n"
         "}\n"
         "- `truong` chỉ được là một trong sáu trường: Vị trí, Tình trạng, Đang giữ, Quan hệ, Mục tiêu, Thông tin đã biết.\n"
         "- Khi nhân vật học được điều mới hoặc thay đổi nhận thức, hãy cập nhật trường `Thông tin đã biết` (không chỉ ghi vào tóm tắt).\n"
+        "- `bang_chung` là tuỳ chọn: có thể trích 1–2 câu nguyên văn trong chương làm bằng chứng cho các thay đổi quan trọng.\n"
         "- Chỉ ghi những điều chương thực sự xác lập; chương nào không có thì để mảng rỗng.\n"
         "- Không chép lời giải thích; chỉ một JSON hợp lệ."
     ),

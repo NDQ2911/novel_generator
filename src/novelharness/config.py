@@ -183,6 +183,16 @@ def load_config(root: Path | None = None) -> Config:
         models[role] = _build_model(role, tbl, providers, config_path)
     if "writer" not in models:
         raise ConfigError(f"Thiếu model 'writer' trong bảng [model] của {config_path}.")
+    # Tương thích ngược: config cũ chưa có model 'reader' thì dùng chung model check.
+    if "reader" not in models and "check" in models:
+        check_ref = models["check"]
+        models["reader"] = ModelRef(
+            provider=check_ref.provider,
+            name=check_ref.name,
+            temperature=check_ref.temperature,
+            top_p=check_ref.top_p,
+            stream=check_ref.stream,
+        )
 
     check_tbl = _table(data, "check", config_path)
     check_auto = _cfg_bool(check_tbl, "auto", True, config_path)

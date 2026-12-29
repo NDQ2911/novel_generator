@@ -24,7 +24,9 @@ from .scaffold import init_project
 from .story import Story
 from .writer import write_chapter
 
-PROMPT_NAMES = ("write", "lookup", "check", "rewrite", "summarize", "state-update", "beats")
+PROMPT_NAMES = (
+    "write", "lookup", "check", "reader", "rewrite", "summarize", "state-update", "beats",
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -47,6 +49,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("check", help="Kiểm tra bản nháp chương")
     p.add_argument("--chapter", type=int, required=True)
     p.add_argument("--rewrite", action="store_true")
+    p.add_argument("--reader", action="store_true", help="Thêm một lượt đọc như độc giả (tuỳ chọn)")
 
     p = sub.add_parser("rewrite", help="Viết lại bản nháp theo lỗi kiểm tra")
     p.add_argument("--chapter", type=int, required=True)
@@ -191,7 +194,7 @@ def _cmd_check(root: Path, args: argparse.Namespace) -> int:
     story = _story(cfg)
     n = args.chapter
     client = LLMClient(cfg, runlog=RunLog(cfg.cache_dir, f"check-ch{n:03d}"))
-    res = run_check(story, cfg, n, client=client)
+    res = run_check(story, cfg, n, client=client, reader=args.reader)
     print(f"Kết luận: {res.conclusion} ({len(res.issues)} lỗi)")
     for issue in res.issues:
         print(f"- [{issue.source}/{issue.kind}] {issue.message}")

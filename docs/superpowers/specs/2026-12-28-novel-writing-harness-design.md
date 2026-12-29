@@ -429,3 +429,21 @@ vào `.harness/runs/<run-id>/` (request đã che key, response, usage, danh sác
 - **Cảnh báo mối dây mở lâu**: `stale_thread_warnings` dùng ngưỡng `[check] stale_thread_chapters`
   (mặc định 15); hiện trong cảnh báo `context`/`write` và `check`, không đổi kết luận nếu
   không có lỗi thật. Format `threads.md` hiện tại giữ nguyên.
+
+## 13. Bổ sung Đợt 2 (bằng chứng state, reader audit, hạn mối dây)
+
+- **Bằng chứng state (tuỳ chọn)**: `StateProposal.evidence` / `FilePatch.evidence` đọc từ
+  khoá `bang_chung` (chuỗi hoặc mảng chuỗi) trong JSON `state`. `build_patches` kiểm tra
+  từng trích đoạn có xuất hiện trong chương nháp (casefold, gộp khoảng trắng) và cảnh báo
+  nếu không tìm thấy; diff in dòng `Bằng chứng: "..."`; pending snapshot giữ `bang_chung`.
+  Không có `bang_chung` thì hành vi cũ giữ nguyên.
+- **Reader audit (tuỳ chọn, mặc định tắt)**: `novel check --chapter N --reader` gọi thêm
+  model role `reader` (prompt `prompts/reader.md`, mặc định Ollama 3b; config cũ thiếu role
+  tự fallback sang `check`). Ngữ cảnh chỉ gồm tóm tắt truyện, đuôi chương trước và chương
+  nháp (không rules/beat/outline); lỗi loại `kho_hieu|roi_ram|lac_nhip|khac`, nguồn
+  `reader`, tối đa 5; model lỗi/JSON hỏng chỉ thành cảnh báo. Tổng prompt thành 8.
+- **Hạn mối dây (tuỳ chọn)**: `ThreadItem.han_chuong`; `threads.md` thêm `| hạn chương N`
+  (parser nhận `hạn chương`/`han_chuong`/`han chuong`, thứ tự đoạn linh hoạt, dòng cũ đọc
+  ghi y hệt); hạn được giữ khi đóng. `stale_thread_warnings` thêm cảnh báo `đã quá hạn
+  chương D (hiện chương C)` khi `current_chapter > han_chuong` (chỉ cảnh báo, không đổi
+  `conclusion`).
