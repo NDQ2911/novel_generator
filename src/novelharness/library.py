@@ -9,6 +9,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import unquote
 
 from .config import Config, load_config
 from .errors import HarnessError, NotFoundError, ValidationError
@@ -56,15 +57,39 @@ def validate_slug(value: str, *, what: str = "slug") -> str:
     return value
 
 
+def _percent_decoded(rel: str) -> str:
+    decoded = rel
+    for _ in range(5):
+        try:
+            next_decoded = unquote(decoded, encoding="utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise ValidationError(f"Đường dẫn chứa mã hoá % không hợp lệ: {rel!r}") from exc
+        if next_decoded == decoded:
+            return decoded
+        decoded = next_decoded
+    return decoded
+
+
 def safe_story_path(root: Path, rel: str) -> Path:
     """Ghép đường dẫn tương đối vào root và chặn mọi kiểu thoát khỏi root."""
     root = Path(root)
     if not isinstance(rel, str) or not rel.strip() or "\x00" in rel:
         raise ValidationError(f"Đường dẫn không hợp lệ: {rel!r}")
-    normalized = rel.replace("\\", "/")
-    if normalized.startswith("/") or _DRIVE_RE.match(normalized):
+    if "\\" in rel:
+        raise ValidationError(f"Đường dẫn không được chứa dấu '\\': {rel!r}")
+    if "%" in rel:
+        decoded = _percent_decoded(rel)
+        if decoded != rel and (
+            ".." in decoded
+            or "/" in decoded
+            or "\\" in decoded
+            or "\x00" in decoded
+            or _DRIVE_RE.match(decoded)
+        ):
+            raise ValidationError(f"Đường dẫn chứa mã hoá % nguy hiểm: {rel!r}")
+    if rel.startswith("/") or _DRIVE_RE.match(rel):
         raise ValidationError(f"Đường dẫn tuyệt đối không được phép: {rel!r}")
-    parts = [part for part in normalized.split("/") if part not in ("", ".")]
+    parts = [part for part in rel.split("/") if part not in ("", ".")]
     if not parts or any(part == ".." for part in parts):
         raise ValidationError(f"Đường dẫn không hợp lệ (không được chứa '..'): {rel!r}")
     root_resolved = root.resolve()
@@ -136,6 +161,15 @@ def _latest_updated(story_root: Path) -> str:
     return datetime.fromtimestamp(latest).isoformat(timespec="seconds")
 
 
+def _pending_sort_key(key: str) -> tuple[int, int, str]:
+    if key.isascii() and key.isdigit():
+        try:
+            return (0, int(key), key)
+        except ValueError:
+            pass
+    return (1, 0, key)
+
+
 def _pending_keys(cache_dir: Path) -> list[str]:
     path = Path(cache_dir) / "state-pending.json"
     if not path.is_file():
@@ -147,7 +181,7 @@ def _pending_keys(cache_dir: Path) -> list[str]:
     if not isinstance(data, dict):
         return []
     keys = [key for key in data if isinstance(key, str) and key.strip()]
-    return sorted(keys, key=lambda key: (not key.isdigit(), int(key) if key.isdigit() else 0, key))
+    return sorted(keys, key=_pending_sort_key)
 
 
 def _build_card(slug: str, project_root: Path, cfg: Config | None, warnings: list[str]) -> StoryCard:
@@ -196,7 +230,7 @@ class Library:
             try:
                 cfg: Config | None = load_config(entry)
                 warnings: list[str] = []
-            except (HarnessError, OSError) as exc:
+            except (HarnessError, OSError, UnicodeDecodeError) as exc:
                 cfg = None
                 warnings = [f"Không đọc được config.toml: {exc}"]
             cards.append(_build_card(slug, entry, cfg, warnings))
@@ -221,8 +255,10 @@ class Library:
         slug = self._unique_slug(base)
         project_root = self.root / slug
         init_project(project_root)
+        cfg = load_config(project_root)
+        story = Story(cfg.story_dir)
 
-        premise_path = project_root / "story" / "bible" / "premise.md"
+        premise_path = story.root / "bible" / "premise.md"
         doc = read_doc(premise_path)
         doc.meta["name"] = clean_name
         if clean_premise:
@@ -230,8 +266,6 @@ class Library:
             doc.body = f"# {clean_name}\n\n{clean_premise}\n"
         write_doc(premise_path, doc)
 
-        cfg = load_config(project_root)
-        story = Story(cfg.story_dir)
         rebuild_index(story, cfg)
         return _build_card(slug, project_root, cfg, [])
 

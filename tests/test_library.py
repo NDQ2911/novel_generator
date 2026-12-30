@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime
 
 import pytest
@@ -65,7 +66,6 @@ def test_safe_story_path_allows_nested_paths(tmp_path):
     root.mkdir()
 
     assert safe_story_path(root, "bible/premise.md") == (root / "bible" / "premise.md").resolve()
-    assert safe_story_path(root, "bible\\premise.md") == (root / "bible" / "premise.md").resolve()
     assert safe_story_path(root, "a//b/./c.md") == (root / "a" / "b" / "c.md").resolve()
 
 
@@ -76,6 +76,7 @@ def test_safe_story_path_allows_nested_paths(tmp_path):
         "..\\x",
         "a/../../x",
         "a\\..\\..\\x",
+        "bible\\premise.md",
         "/abs",
         "\\abs",
         "C:\\Windows\\x",
@@ -85,6 +86,17 @@ def test_safe_story_path_allows_nested_paths(tmp_path):
         "a/../b",
         "..",
         "//server/share/x",
+        "%2e%2e/x",
+        "%2E%2E/x",
+        "..%2fx",
+        "a%2fb",
+        "a%5cb",
+        "%2e%2e%5cx",
+        "%252e%252e/x",
+        "%252f",
+        "%00",
+        "%ff",
+        "%43:%5cWindows",
     ],
 )
 def test_safe_story_path_rejects_paths_outside_root(tmp_path, rel):
@@ -92,6 +104,14 @@ def test_safe_story_path_rejects_paths_outside_root(tmp_path, rel):
     root.mkdir()
     with pytest.raises(ValidationError):
         safe_story_path(root, rel)
+
+
+def test_safe_story_path_rejects_backslashes_and_percent_encoded_traversal(tmp_path):
+    root = tmp_path / "story"
+    root.mkdir()
+    for rel in ["bible\\premise.md", "%2e%2e/x", "%2E%2E%2Fx", "%2e%2e%5cx", "%252e%252e/x"]:
+        with pytest.raises(ValidationError):
+            safe_story_path(root, rel)
 
 
 def test_library_creates_missing_root(tmp_path):
@@ -255,6 +275,19 @@ def test_list_stories_reads_metadata_and_warns_on_broken_config(lib):
     assert broken.warnings and broken.warnings[0].startswith("Không đọc được config.toml:")
 
 
+def test_list_stories_warns_on_non_utf8_config(lib):
+    bad = lib.root / "truyen-utf16"
+    bad.mkdir()
+    (bad / "config.toml").write_bytes("đây là utf-16".encode("utf-16"))
+
+    cards = {c.slug: c for c in lib.list_stories()}
+
+    assert "truyen-utf16" in cards
+    card = cards["truyen-utf16"]
+    assert card.name == "truyen-utf16"
+    assert card.warnings and card.warnings[0].startswith("Không đọc được config.toml:")
+
+
 def test_list_stories_respects_story_dir_from_config(lib):
     card = lib.create_story("Thư Mục Khác", "Tiền đề.")
     project = lib.root / card.slug
@@ -296,6 +329,34 @@ def test_overview_counts_chapters_entities_events_notes(lib):
     assert overview.warnings == []
 
 
+def test_list_stories_updated_excludes_harness_and_index(lib):
+    card = lib.create_story("Mốc Thời Gian")
+    project = lib.story_root(card.slug)
+    story = project / "story"
+    old = datetime(2026, 1, 2, 3, 4, 5).timestamp()
+    expected = datetime(2026, 1, 3, 4, 5, 6).timestamp()
+    future = datetime(2030, 1, 1, 0, 0, 0).timestamp()
+    for path in story.rglob("*"):
+        if path.is_file():
+            os.utime(path, (old, old))
+    premise = story / "bible" / "premise.md"
+    os.utime(premise, (expected, expected))
+    os.utime(story / "index.md", (future, future))
+    harness_dir = story / ".harness"
+    harness_dir.mkdir()
+    harness_file = harness_dir / "note.txt"
+    harness_file.write_text("x", encoding="utf-8")
+    os.utime(harness_file, (future, future))
+    cache_file = project / ".harness" / "index.json"
+    cache_file.parent.mkdir(parents=True, exist_ok=True)
+    cache_file.write_text("{}", encoding="utf-8")
+    os.utime(cache_file, (future, future))
+
+    cards = {c.slug: c for c in lib.list_stories()}
+
+    assert cards[card.slug].updated == datetime.fromtimestamp(expected).isoformat(timespec="seconds")
+
+
 def test_overview_reads_pending_keys_and_ignores_corrupt_json(lib):
     card = lib.create_story("Pending")
     pending_path = lib.story_root(card.slug) / ".harness" / "state-pending.json"
@@ -311,6 +372,21 @@ def test_overview_reads_pending_keys_and_ignores_corrupt_json(lib):
 
     pending_path.write_text(json.dumps(["không phải object"]), encoding="utf-8")
     assert lib.overview(card.slug).pending == []
+
+
+def test_overview_pending_handles_non_ascii_and_huge_digit_keys(lib):
+    card = lib.create_story("Pending Lạ")
+    pending_path = lib.story_root(card.slug) / ".harness" / "state-pending.json"
+    pending_path.parent.mkdir(parents=True, exist_ok=True)
+    huge = "9" * 5000
+    data = {"²": ["a"], "9": ["b"], "x": ["c"], huge: ["d"], "٢": ["e"]}
+    pending_path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+
+    pending = lib.overview(card.slug).pending
+
+    assert set(pending) == set(data)
+    assert len(pending) == len(data)
+    assert pending[0] == "9"
 
 
 def test_rename_story_updates_only_meta_name_with_backup(lib):
