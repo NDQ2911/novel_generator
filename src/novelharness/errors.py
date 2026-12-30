@@ -35,3 +35,15 @@ class StateProposalError(HarnessError):
     def __init__(self, message: str, raw: str) -> None:
         super().__init__(message)
         self.raw = raw
+
+
+class NotFoundError(HarnessError):
+    """A requested story, file, or resource does not exist."""
+
+
+class ConflictError(HarnessError):
+    """An operation conflicts with existing data (e.g. a duplicate name)."""
+
+
+class ValidationError(HarnessError):
+    """User-provided input failed validation."""
