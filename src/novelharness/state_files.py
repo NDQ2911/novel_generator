@@ -60,6 +60,174 @@ def _touch_chapter_marker(lines: list[str], heading: str, chapter: int) -> None:
     lines.insert(insert_at, f"- Cập nhật đến chương: {chapter}")
 
 
+@dataclass
+class CharacterState:
+    name: str
+    fields: dict[str, str]
+    updated_chapter: int
+
+
+def _chapter_marker_value(line: str) -> int:
+    stripped = line.strip()
+    if not stripped.startswith(_CHAPTER_MARKER_PREFIX):
+        return 0
+    raw = stripped[len(_CHAPTER_MARKER_PREFIX):].strip()
+    try:
+        return int(raw)
+    except ValueError:
+        return 0
+
+
+def parse_character_states(text: str) -> dict[str, CharacterState]:
+    """Parse character sections in file order, filling missing fields with '—'."""
+    lines = text.split("\n")
+    states: dict[str, CharacterState] = {}
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped.startswith("### "):
+            continue
+        name = stripped[4:].strip()
+        if not name or name in states:
+            continue
+        end = len(lines)
+        for j in range(i + 1, len(lines)):
+            if lines[j].strip().startswith("### "):
+                end = j
+                break
+        fields = {field_name: "—" for field_name in STATE_FIELDS}
+        updated = 0
+        marker_seen = False
+        for raw in lines[i + 1:end]:
+            body = raw.strip()
+            for field_name in STATE_FIELDS:
+                prefix = f"- {field_name}:"
+                if body.startswith(prefix):
+                    fields[field_name] = body[len(prefix):].strip()
+                    break
+            if not marker_seen and body.startswith(_CHAPTER_MARKER_PREFIX):
+                updated = _chapter_marker_value(body)
+                marker_seen = True
+        states[name] = CharacterState(name=name, fields=fields, updated_chapter=updated)
+    return states
+
+
+def _new_character_section(
+    name: str, values: dict[str, str], chapter: int
+) -> str:
+    clean = {
+        key: _single_line(value)
+        for key, value in values.items()
+        if key in STATE_FIELDS
+    }
+    lines = [f"### {name}"]
+    for field_name in STATE_FIELDS:
+        lines.append(f"- {field_name}: {clean.get(field_name, '—')}")
+    lines.append(f"- Cập nhật đến chương: {chapter}")
+    return "\n".join(lines)
+
+
+def _append_character_section(
+    text: str, name: str, values: dict[str, str], chapter: int
+) -> str:
+    section = _new_character_section(name, values, chapter)
+    prefix = text.rstrip("\n")
+    if prefix:
+        return prefix + "\n\n" + section + "\n"
+    return section + "\n"
+
+
+def ensure_character_state(text: str, name: str, *, chapter: int) -> str:
+    heading = f"### {name}"
+    if _section_bounds(text.split("\n"), heading) is not None:
+        return text
+    return _append_character_section(text, name, {}, chapter)
+
+
+def _character_insert_index(lines: list[str], start: int, end: int) -> int:
+    for i in range(start + 1, end):
+        if lines[i].strip().startswith(_CHAPTER_MARKER_PREFIX):
+            return i
+    insert_at = end
+    while insert_at > start + 1 and lines[insert_at - 1].strip() == "":
+        insert_at -= 1
+    return insert_at
+
+
+def upsert_character_state(
+    text: str, name: str, values: dict[str, str], *, chapter: int
+) -> str:
+    heading = f"### {name}"
+    lines = text.split("\n")
+    if _section_bounds(lines, heading) is None:
+        return _append_character_section(text, name, values, chapter)
+
+    for field_name in STATE_FIELDS:
+        if field_name not in values:
+            continue
+        bounds = _section_bounds(lines, heading)
+        if bounds is None:
+            break
+        start, end = bounds
+        prefix = f"- {field_name}:"
+        new_line = f"- {field_name}: {_single_line(values[field_name])}"
+        replaced = False
+        for i in range(start + 1, end):
+            if lines[i].strip().startswith(prefix):
+                lines[i] = new_line
+                replaced = True
+                break
+        if not replaced:
+            lines.insert(_character_insert_index(lines, start, end), new_line)
+
+    bounds = _section_bounds(lines, heading)
+    if bounds is not None:
+        start, end = bounds
+        marker_idx = None
+        old_marker = 0
+        for i in range(start + 1, end):
+            if lines[i].strip().startswith(_CHAPTER_MARKER_PREFIX):
+                marker_idx = i
+                old_marker = _chapter_marker_value(lines[i])
+                break
+        new_marker = max(old_marker, chapter)
+        marker_line = f"- Cập nhật đến chương: {new_marker}"
+        if marker_idx is not None:
+            lines[marker_idx] = marker_line
+        else:
+            lines.insert(_character_insert_index(lines, start, end), marker_line)
+    return "\n".join(lines)
+
+
+def rename_character_state(
+    text: str, old_name: str, new_name: str
+) -> tuple[str, bool]:
+    lines = text.split("\n")
+    old_heading = f"### {old_name}"
+    if _section_bounds(lines, old_heading) is None:
+        return text, False
+    if _section_bounds(lines, f"### {new_name}") is not None:
+        return text, False
+    for i, line in enumerate(lines):
+        if line.strip() == old_heading:
+            lines[i] = f"### {new_name}"
+            break
+    return "\n".join(lines), True
+
+
+def remove_character_state(text: str, name: str) -> tuple[str, bool]:
+    lines = text.split("\n")
+    bounds = _section_bounds(lines, f"### {name}")
+    if bounds is None:
+        return text, False
+    start, end = bounds
+    removed_at_end = end == len(lines)
+    del lines[start:end]
+    if removed_at_end:
+        while len(lines) >= 2 and lines[-1] == "" and lines[-2] == "":
+            lines.pop()
+    return "\n".join(lines), True
+
+
 def apply_character_state_patch(
     text: str, updates: list[tuple[str, str, str]], chapter: int
 ) -> tuple[str, list[str]]:
@@ -179,26 +347,86 @@ def next_thread_id(items: list[ThreadItem]) -> str:
     return f"T{highest + 1}"
 
 
+def thread_issues(
+    item: ThreadItem, *, current_chapter: int, threshold: int
+) -> list[str]:
+    """Cảnh báo quá hạn / mở quá lâu cho một mối dây."""
+    if threshold < 1 or item.closed_chapter is not None:
+        return []
+    warnings: list[str] = []
+    if item.han_chuong is not None and current_chapter > item.han_chuong:
+        warnings.append(
+            f"Mối dây {item.thread_id} đã quá hạn chương {item.han_chuong} "
+            f"(hiện chương {current_chapter}) — {item.text}"
+        )
+    age = current_chapter - item.opened_chapter
+    if age >= threshold:
+        warnings.append(
+            f"Mối dây {item.thread_id} mở quá lâu: {age} chương kể từ chương "
+            f"{item.opened_chapter} (ngưỡng {threshold}) — {item.text}"
+        )
+    return warnings
+
+
 def stale_thread_warnings(text: str, *, current_chapter: int, threshold: int) -> list[str]:
     """Cảnh báo các mối dây còn mở đã kéo dài ít nhất ``threshold`` chương."""
     if threshold < 1:
         return []
     warnings: list[str] = []
     for item in parse_threads(text):
-        if item.closed_chapter is not None:
-            continue
-        if item.han_chuong is not None and current_chapter > item.han_chuong:
-            warnings.append(
-                f"Mối dây {item.thread_id} đã quá hạn chương {item.han_chuong} "
-                f"(hiện chương {current_chapter}) — {item.text}"
-            )
-        age = current_chapter - item.opened_chapter
-        if age >= threshold:
-            warnings.append(
-                f"Mối dây {item.thread_id} mở quá lâu: {age} chương kể từ chương "
-                f"{item.opened_chapter} (ngưỡng {threshold}) — {item.text}"
-            )
+        warnings.extend(
+            thread_issues(item, current_chapter=current_chapter, threshold=threshold)
+        )
     return warnings
+
+
+def patch_thread(
+    text: str,
+    thread_id: str,
+    *,
+    current_chapter: int,
+    closed: bool | None = None,
+    set_deadline: bool = False,
+    han_chuong: int | None = None,
+) -> tuple[str, list[str]]:
+    """Đóng/mở hoặc đổi hạn một mối dây trong threads.md."""
+    lines = text.split("\n")
+    found_idx: int | None = None
+    item: ThreadItem | None = None
+    for i, raw in enumerate(lines):
+        parsed = _parse_thread_line(raw)
+        if parsed is not None and parsed.thread_id == thread_id:
+            found_idx = i
+            item = parsed
+            break
+    if item is None or found_idx is None:
+        return text, [f"Không tìm thấy mối dây {thread_id}."]
+    if closed is None and not set_deadline:
+        return text, []
+
+    new_closed = item.closed_chapter
+    if closed is True:
+        if new_closed is None:
+            new_closed = current_chapter
+    elif closed is False:
+        new_closed = None
+
+    new_deadline = item.han_chuong
+    if set_deadline:
+        new_deadline = han_chuong
+
+    desired = ThreadItem(
+        item.thread_id,
+        item.text,
+        item.opened_chapter,
+        new_closed,
+        new_deadline,
+    )
+    new_line = _render_thread(desired)
+    if new_line == lines[found_idx].strip():
+        return text, []
+    lines[found_idx] = new_line
+    return "\n".join(lines), []
 
 
 def add_threads_and_close(
