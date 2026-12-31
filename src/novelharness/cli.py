@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("search", help="Tìm kiếm trong hồ sơ truyện")
     p.add_argument("query")
     p.add_argument("--limit", type=int, default=10)
+    p.add_argument("--all", dest="all", action="store_true",
+                   help="Tìm cả ngoài canon (ghi chú, nháp, beats, sự kiện, chat...)")
 
     return parser
 
@@ -274,7 +276,9 @@ def _cmd_search(root: Path, args: argparse.Namespace) -> int:
     story = _story(cfg)
     idx = _search(cfg)
     idx.ensure(story)
-    hits = idx.search(args.query, limit=args.limit)
+    hits = idx.search(
+        args.query, limit=args.limit, scope="all" if args.all else "canon"
+    )
     if not hits:
         print("Không tìm thấy.")
     else:

@@ -1,7 +1,7 @@
 """Chunking and local hybrid retrieval (SQLite FTS5 BM25 + optional embeddings)."""
 from __future__ import annotations
 
-import json
+import hashlib
 import math
 import re
 import sqlite3
@@ -10,15 +10,26 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
-from .frontmatter import read_doc
+from .errors import ValidationError
+from .frontmatter import parse_text, read_doc
 from .story import Story
 from .textutil import VI_STOPWORDS, normalize_text, words
 from .tokens import estimate_tokens
 
+SCHEMA_VERSION = 2
 MAX_CHUNK_TOKENS = 500
 HARD_CHUNK_LIMIT = 600
 HEADING_RE = re.compile(r"^#{2,6}\s+(.+)$", re.MULTILINE)
 CHAPTER_RE = re.compile(r"^chapters/ch-\d{3}\.md$")
+
+_ARC_RE = re.compile(r"^outline/arcs/[^/]+\.md$")
+_BEATS_RE = re.compile(r"^outline/chapters/[^/]+\.beats\.md$")
+_CHAPTER_OFFICIAL_RE = re.compile(r"^chapters/ch-(\d{3,})\.md$")
+_CHAPTER_DRAFT_RE = re.compile(r"^chapters/ch-(\d{3,})\.draft\.md$")
+_EVENT_RE = re.compile(r"^events/[^/]+\.md$")
+_NOTE_RE = re.compile(r"^notes/[^/]+\.md$")
+_STATE_RE = re.compile(r"^state/[^/]+\.md$")
+_CHAT_RE = re.compile(r"^ai/chats/[^/]+\.md$")
 
 
 @dataclass
@@ -28,12 +39,22 @@ class Chunk:
     heading: str
     text: str
     tokens: int
+    kind: str = "doc"
+    is_canon: bool = True
 
 
 @dataclass
 class ChunkHit:
     chunk: Chunk
     score: float
+
+
+@dataclass
+class SearchFile:
+    rel: str
+    kind: str
+    is_canon: bool
+    chunk_kind: str
 
 
 def _split_paragraphs(text: str) -> list[str]:
@@ -174,24 +195,176 @@ def chunk_text(path: str, text: str, *, kind: str = "doc") -> list[Chunk]:
     raise ValueError(f"kind không hợp lệ: {kind}")
 
 
-def iter_indexable_files(story: Story) -> list[tuple[str, str]]:
-    result: list[tuple[str, str]] = []
+def is_pipeline_canon(rel: str, kind: str) -> bool:
+    """Chunk thuộc tập canon mà pipeline viết/viết lại được phép dùng."""
+    return kind in {"bible", "arc", "chapter"} and rel != "bible/timeline.md"
+
+
+def _decode_text(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return raw.decode("utf-8-sig", errors="replace")
+
+
+def _fallback_body(text: str) -> str:
+    """Bỏ khối frontmatter hỏng một cách thô để vẫn index được phần thân."""
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    if lines and lines[0].strip() == "---":
+        for i in range(1, len(lines)):
+            if lines[i].strip() == "---":
+                return "\n".join(lines[i + 1:])
+    return text
+
+
+def _body_from_text(text: str) -> str:
+    try:
+        return parse_text(text).body
+    except Exception:
+        return _fallback_body(text)
+
+
+def _event_is_canon(path: Path) -> bool:
+    try:
+        doc = read_doc(path)
+    except Exception:
+        return False
+    return doc.meta.get("status") == "canon"
+
+
+def _classify_all(rel: str, path: Path) -> SearchFile:
+    if rel.startswith("bible/"):
+        return SearchFile(rel, "bible", True, "doc")
+    if _ARC_RE.match(rel):
+        return SearchFile(rel, "arc", True, "doc")
+    if _BEATS_RE.match(rel):
+        return SearchFile(rel, "beats", False, "doc")
+    match = _CHAPTER_OFFICIAL_RE.match(rel)
+    if match and int(match.group(1)) > 0:
+        return SearchFile(rel, "chapter", True, "chapter")
+    match = _CHAPTER_DRAFT_RE.match(rel)
+    if match and int(match.group(1)) > 0:
+        return SearchFile(rel, "draft", False, "chapter")
+    if _EVENT_RE.match(rel):
+        return SearchFile(rel, "event", _event_is_canon(path), "doc")
+    if _NOTE_RE.match(rel):
+        return SearchFile(rel, "note", False, "doc")
+    if _STATE_RE.match(rel):
+        return SearchFile(rel, "state", False, "doc")
+    if _CHAT_RE.match(rel):
+        return SearchFile(rel, "chat", False, "doc")
+    return SearchFile(rel, "doc", False, "doc")
+
+
+def iter_scope_files(story: Story, scope: str = "canon") -> list[SearchFile]:
+    if scope not in ("canon", "all"):
+        raise ValidationError(f"Phạm vi tìm kiếm không hợp lệ: {scope}")
     root = story.root
-    bible = root / "bible"
-    if bible.exists():
-        for p in sorted(bible.rglob("*.md")):
-            result.append((story.rel(p), "doc"))
-    arcs = root / "outline" / "arcs"
-    if arcs.exists():
-        for p in sorted(arcs.glob("*.md")):
-            result.append((story.rel(p), "doc"))
-    chapters = root / "chapters"
-    if chapters.exists():
-        for p in sorted(chapters.glob("ch-*.md")):
-            if CHAPTER_RE.match(story.rel(p)):
-                result.append((story.rel(p), "chapter"))
-    result.sort(key=lambda item: item[0])
+    if not root.exists():
+        return []
+    result: list[SearchFile] = []
+    for path in root.rglob("*.md"):
+        if not path.is_file():
+            continue
+        rel = story.rel(path)
+        if rel == "index.md" or rel.endswith(".report.md"):
+            continue
+        if scope == "all":
+            result.append(_classify_all(rel, path))
+            continue
+        if rel == "bible/timeline.md":
+            continue
+        if rel.startswith("bible/"):
+            result.append(SearchFile(rel, "bible", True, "doc"))
+        elif _ARC_RE.match(rel):
+            result.append(SearchFile(rel, "arc", True, "doc"))
+        else:
+            match = _CHAPTER_OFFICIAL_RE.match(rel)
+            if match and int(match.group(1)) > 0:
+                result.append(SearchFile(rel, "chapter", True, "chapter"))
+    result.sort(key=lambda item: item.rel)
     return result
+
+
+def iter_indexable_files(story: Story) -> list[tuple[str, str]]:
+    return [(item.rel, item.chunk_kind) for item in iter_scope_files(story, "canon")]
+
+
+def _result_title(chunk: Chunk) -> str:
+    heading = (chunk.heading or "").strip()
+    if heading:
+        return heading
+    for line in chunk.text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        cleaned = stripped.lstrip("#").strip()
+        if cleaned:
+            return cleaned
+    return Path(chunk.path).stem
+
+
+def _snippet(text: str, query: str, width: int = 240) -> str:
+    flat = " ".join(text.split())
+    if not flat:
+        return ""
+    folded = flat.lower()
+    position = -1
+    for token in re.findall(r"\w+", query.lower()):
+        found = folded.find(token)
+        if found >= 0:
+            position = found
+            break
+    start = 0 if position < 0 else max(0, position - 70)
+    end = min(len(flat), start + width)
+    if end - start < width:
+        start = max(0, end - width)
+    snippet = flat[start:end].strip()
+    if start > 0:
+        snippet = "…" + snippet
+    if end < len(flat):
+        snippet = snippet + "…"
+    return snippet
+
+
+def result_item(hit: ChunkHit, *, query: str) -> dict:
+    chunk = hit.chunk
+    return {
+        "path": chunk.path,
+        "title": _result_title(chunk),
+        "kind": chunk.kind,
+        "snippet": _snippet(chunk.text, query),
+        "score": round(float(hit.score), 4),
+        "is_canon": bool(chunk.is_canon),
+    }
+
+
+_SCHEMA_SQL = """
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE files(
+    path TEXT PRIMARY KEY,
+    mtime_ns INTEGER,
+    size INTEGER,
+    hash TEXT,
+    kind TEXT,
+    is_canon INTEGER
+);
+CREATE TABLE chunks(
+    id TEXT PRIMARY KEY,
+    path TEXT,
+    heading TEXT,
+    text TEXT,
+    tokens INTEGER,
+    kind TEXT,
+    is_canon INTEGER
+);
+CREATE VIRTUAL TABLE chunks_fts USING fts5(
+    id UNINDEXED, text, tokenize='unicode61 remove_diacritics 2'
+);
+CREATE TABLE vectors(
+    id TEXT, model TEXT, vec BLOB, PRIMARY KEY(id, model)
+);
+"""
 
 
 class SearchIndex:
@@ -205,73 +378,157 @@ class SearchIndex:
 
     def _init_schema(self) -> None:
         cur = self.conn.cursor()
-        cur.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
-            CREATE TABLE IF NOT EXISTS chunks(
-                id TEXT PRIMARY KEY, path TEXT, heading TEXT, text TEXT, tokens INTEGER
-            );
-            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
-                id UNINDEXED, text, tokenize='unicode61 remove_diacritics 2'
-            );
-            CREATE TABLE IF NOT EXISTS vectors(
-                id TEXT, model TEXT, vec BLOB, PRIMARY KEY(id, model)
-            );
-            """
+        version: str | None = None
+        try:
+            row = cur.execute(
+                "SELECT value FROM meta WHERE key='schema_version'"
+            ).fetchone()
+            version = row[0] if row else None
+        except sqlite3.OperationalError:
+            version = None
+        if version == str(SCHEMA_VERSION):
+            return
+        # Schema cũ (hoặc DB rác): cache xoá được -> bỏ toàn bộ bảng rồi tạo lại.
+        cur.execute("DROP TABLE IF EXISTS chunks_fts")
+        remaining = [
+            r[0]
+            for r in cur.execute(
+                "SELECT name FROM sqlite_master "
+                "WHERE type='table' AND name NOT LIKE 'sqlite_%'"
+            ).fetchall()
+        ]
+        for name in remaining:
+            cur.execute(f'DROP TABLE IF EXISTS "{name}"')
+        cur.executescript(_SCHEMA_SQL)
+        cur.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES ('schema_version', ?)",
+            (str(SCHEMA_VERSION),),
         )
         self.conn.commit()
 
     def close(self) -> None:
         self.conn.close()
 
-    def _signature(self, story: Story) -> str:
-        items = []
-        for rel, _kind in iter_indexable_files(story):
-            p = story.resolve(rel)
-            try:
-                st = p.stat()
-            except OSError:
-                continue
-            items.append((rel, st.st_size, st.st_mtime_ns))
-        return json.dumps(items, ensure_ascii=False)
+    def _delete_path(self, cur: sqlite3.Cursor, path: str) -> None:
+        ids = [r[0] for r in cur.execute(
+            "SELECT id FROM chunks WHERE path=?", (path,)
+        ).fetchall()]
+        for cid in ids:
+            cur.execute("DELETE FROM chunks_fts WHERE id=?", (cid,))
+            cur.execute("DELETE FROM vectors WHERE id=?", (cid,))
+        cur.execute("DELETE FROM chunks WHERE path=?", (path,))
+        cur.execute("DELETE FROM files WHERE path=?", (path,))
 
     def rebuild(self, story: Story) -> int:
         cur = self.conn.cursor()
         cur.execute("DELETE FROM chunks")
         cur.execute("DELETE FROM chunks_fts")
         cur.execute("DELETE FROM vectors")
-        count = 0
-        for rel, kind in iter_indexable_files(story):
-            try:
-                doc = read_doc(story.resolve(rel))
-            except Exception:
-                continue
-            for ch in chunk_text(rel, doc.body, kind=kind):
-                cur.execute(
-                    "INSERT OR REPLACE INTO chunks(id, path, heading, text, tokens) VALUES (?,?,?,?,?)",
-                    (ch.id, ch.path, ch.heading, ch.text, ch.tokens),
-                )
-                cur.execute("INSERT INTO chunks_fts(id, text) VALUES (?, ?)", (ch.id, ch.text))
-                count += 1
-        cur.execute(
-            "INSERT OR REPLACE INTO meta(key, value) VALUES ('signature', ?)",
-            (self._signature(story),),
-        )
+        cur.execute("DELETE FROM files")
         self.conn.commit()
-        return count
+        self.ensure(story)
+        row = self.conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
+        return int(row[0]) if row is not None else 0
 
-    def ensure(self, story: Story) -> None:
-        row = self.conn.execute("SELECT value FROM meta WHERE key='signature'").fetchone()
-        current = self._signature(story)
-        if row is None or row["value"] != current:
-            self.rebuild(story)
+    def ensure(self, story: Story) -> int:
+        scope_files = iter_scope_files(story, "all")
+        current = {item.rel: item for item in scope_files}
+        existing = {
+            r["path"]: r
+            for r in self.conn.execute(
+                "SELECT path, mtime_ns, size, hash FROM files"
+            ).fetchall()
+        }
+        cur = self.conn.cursor()
+        changed = 0
 
-    def _bm25(self, tokens: list[str], limit: int, exclude: set[str]) -> list[ChunkHit]:
+        for path in sorted(set(existing) - set(current)):
+            self._delete_path(cur, path)
+            changed += 1
+
+        for rel in sorted(current):
+            item = current[rel]
+            full = story.resolve(rel)
+            try:
+                st = full.stat()
+                raw = full.read_bytes()
+            except OSError:
+                if rel in existing:
+                    self._delete_path(cur, rel)
+                    changed += 1
+                continue
+            text = _decode_text(raw)
+            digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+            row = existing.get(rel)
+            if (
+                row is not None
+                and row["mtime_ns"] == st.st_mtime_ns
+                and row["size"] == st.st_size
+                and row["hash"] == digest
+            ):
+                continue
+            self._delete_path(cur, rel)
+            body = _body_from_text(text)
+            for ch in chunk_text(rel, body, kind=item.chunk_kind):
+                ch.kind = item.kind
+                ch.is_canon = item.is_canon
+                cur.execute(
+                    "INSERT OR REPLACE INTO chunks"
+                    "(id, path, heading, text, tokens, kind, is_canon) "
+                    "VALUES (?,?,?,?,?,?,?)",
+                    (
+                        ch.id, ch.path, ch.heading, ch.text, ch.tokens,
+                        ch.kind, 1 if ch.is_canon else 0,
+                    ),
+                )
+                cur.execute(
+                    "INSERT INTO chunks_fts(id, text) VALUES (?, ?)",
+                    (ch.id, ch.text),
+                )
+            cur.execute(
+                "INSERT OR REPLACE INTO files"
+                "(path, mtime_ns, size, hash, kind, is_canon) "
+                "VALUES (?,?,?,?,?,?)",
+                (
+                    rel, st.st_mtime_ns, st.st_size, digest,
+                    item.kind, 1 if item.is_canon else 0,
+                ),
+            )
+            changed += 1
+
+        self.conn.commit()
+        return changed
+
+    @staticmethod
+    def _scope_filter(scope: str, canon_only: bool) -> str:
+        clauses: list[str] = []
+        if scope == "canon":
+            clauses.append(
+                "c.kind IN ('bible','arc','chapter') AND c.path != 'bible/timeline.md'"
+            )
+        if canon_only:
+            clauses.append("c.is_canon = 1")
+        if not clauses:
+            return ""
+        return " AND " + " AND ".join(clauses)
+
+    @staticmethod
+    def _chunk_allowed(chunk: Chunk, scope: str, canon_only: bool) -> bool:
+        if scope == "canon" and not is_pipeline_canon(chunk.path, chunk.kind):
+            return False
+        if canon_only and not chunk.is_canon:
+            return False
+        return True
+
+    def _bm25(self, tokens: list[str], limit: int, exclude: set[str], *,
+              scope: str = "canon", canon_only: bool = False) -> list[ChunkHit]:
         match = " OR ".join(f'"{w}"' for w in tokens)
         fetch = max(limit * 3, 30)
+        extra = self._scope_filter(scope, canon_only)
         rows = self.conn.execute(
             "SELECT c.*, bm25(chunks_fts) AS rank FROM chunks_fts "
-            "JOIN chunks c ON c.id = chunks_fts.id WHERE chunks_fts MATCH ? "
+            "JOIN chunks c ON c.id = chunks_fts.id "
+            f"WHERE chunks_fts MATCH ?{extra} "
             "ORDER BY rank LIMIT ?",
             (match, fetch + len(exclude)),
         ).fetchall()
@@ -279,7 +536,10 @@ class SearchIndex:
         for row in rows:
             if row["path"] in exclude:
                 continue
-            chunk = Chunk(row["id"], row["path"], row["heading"], row["text"], row["tokens"])
+            chunk = Chunk(
+                row["id"], row["path"], row["heading"], row["text"], row["tokens"],
+                row["kind"], bool(row["is_canon"]),
+            )
             hits.append(ChunkHit(chunk, -float(row["rank"])))
         hits.sort(key=lambda h: (-h.score, h.chunk.id))
         return hits[: max(limit * 3, 30)]
@@ -287,7 +547,11 @@ class SearchIndex:
     def _read_chunks(self) -> dict[str, Chunk]:
         rows = self.conn.execute("SELECT * FROM chunks").fetchall()
         return {
-            r["id"]: Chunk(r["id"], r["path"], r["heading"], r["text"], r["tokens"]) for r in rows
+            r["id"]: Chunk(
+                r["id"], r["path"], r["heading"], r["text"], r["tokens"],
+                r["kind"], bool(r["is_canon"]),
+            )
+            for r in rows
         }
 
     def _ensure_vectors(self, embedder: Callable[[list[str]], list[list[float]]], model: str) -> None:
@@ -309,7 +573,8 @@ class SearchIndex:
             self.conn.commit()
 
     def _semantic(self, tokens: list[str] | None, query: str, embedder: Callable[[list[str]], list[list[float]]],
-                  model: str, limit: int, exclude: set[str]) -> list[ChunkHit]:
+                  model: str, limit: int, exclude: set[str], *,
+                  scope: str = "canon", canon_only: bool = False) -> list[ChunkHit]:
         self._ensure_vectors(embedder, model)
         query_vec = embedder([query])[0]
         qn = math.sqrt(sum(x * x for x in query_vec)) or 1.0
@@ -320,6 +585,8 @@ class SearchIndex:
             cid = row["id"]
             chunk = chunks.get(cid)
             if chunk is None or chunk.path in exclude:
+                continue
+            if not self._chunk_allowed(chunk, scope, canon_only):
                 continue
             vec = array("f")
             vec.frombytes(row["vec"])
@@ -335,17 +602,25 @@ class SearchIndex:
 
     def search(self, query: str, *, exclude: set[str] | None = None, limit: int = 10,
                embedder: Callable[[list[str]], list[list[float]]] | None = None,
-               embed_model: str = "") -> list[ChunkHit]:
+               embed_model: str = "", scope: str = "canon",
+               canon_only: bool = False) -> list[ChunkHit]:
+        if scope not in ("canon", "all"):
+            raise ValidationError(f"Phạm vi tìm kiếm không hợp lệ: {scope}")
         self.last_warning = None
         exclude_set = set(exclude or ())
         tokens = [w for w in words(query) if w not in VI_STOPWORDS][:30]
         if not tokens:
             return []
-        bm_hits = self._bm25(tokens, limit, exclude_set)
+        bm_hits = self._bm25(
+            tokens, limit, exclude_set, scope=scope, canon_only=canon_only
+        )
         sem_hits: list[ChunkHit] | None = None
         if embedder is not None and embed_model:
             try:
-                sem_hits = self._semantic(tokens, query, embedder, embed_model, limit, exclude_set)
+                sem_hits = self._semantic(
+                    tokens, query, embedder, embed_model, limit, exclude_set,
+                    scope=scope, canon_only=canon_only,
+                )
             except Exception as e:  # noqa: BLE001 - fallback an toàn theo spec
                 self.last_warning = f"Bỏ qua tìm kiếm ngữ nghĩa: {e}"
                 sem_hits = None
