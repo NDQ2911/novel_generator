@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -13,12 +14,15 @@ from typing import Callable
 from .config import Config
 from .context import load_beat
 from .errors import (
+    ConflictError,
     ConfigError,
     HarnessError,
     JsonParseError,
     ProviderError,
     StateProposalError,
+    ValidationError,
 )
+from .filetx import restore_files, snapshot_files, write_file_safe
 from .frontmatter import Doc, dump_text, read_doc, slugify, write_doc, write_text_atomic
 from .index import ENTITY_KINDS, rebuild_index
 from .jsonutil import extract_json
@@ -88,12 +92,44 @@ class FilePatch:
 
 
 @dataclass
+class PreviewPatch:
+    patch_id: str
+    group: str
+    path: str
+    description: str
+    diff: str
+    evidence: list[str]
+    warnings: list[str]
+    new_text: str
+
+
+@dataclass
+class FinalizePreview:
+    chapter: int
+    summary: str
+    events: list[str]
+    new_threads: list[str]
+    close_threads: list[str]
+    milestones: list[str]
+    patches: list[PreviewPatch]
+    warnings: list[str]
+    fingerprint: str
+    state_only: bool = False
+    skip_state: bool = False
+
+
+@dataclass
 class FinalizeResult:
     chapter: int
     chapter_path: Path
     applied: list[str]
     rejected: list[str]
     warnings: list[str]
+
+
+_snapshot_files = snapshot_files
+_restore_files = restore_files
+_REJECT_ALL = object()
 
 
 def _read_optional(story: Story, rel: str) -> str:
@@ -570,124 +606,436 @@ def pending_warning(cache_dir: Path) -> str | None:
     )
 
 
-def _write_patch(cfg: Config, story: Story, patch: FilePatch) -> None:
-    target = story.resolve(patch.path)
-    if target.exists():
-        backup_file(cfg.cache_dir, target)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    write_text_atomic(target, patch.new_text)
+def _write_patch(cfg: Config, story: Story, patch: FilePatch | PreviewPatch) -> None:
+    write_file_safe(cfg.cache_dir, story.resolve(patch.path), patch.new_text)
 
 
-def _snapshot_files(paths: list[Path]) -> dict[Path, bytes | None]:
-    snapshot: dict[Path, bytes | None] = {}
-    for path in paths:
-        if path in snapshot:
-            continue
-        snapshot[path] = path.read_bytes() if path.exists() else None
-    return snapshot
+def _preview_record_path(cfg: Config) -> Path:
+    return cfg.cache_dir / "ui-preview.json"
 
 
-def _restore_files(snapshot: dict[Path, bytes | None]) -> None:
-    for path, data in snapshot.items():
-        if data is None:
-            if path.exists():
-                path.unlink()
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+def _load_preview_records(cfg: Config) -> dict:
+    path = _preview_record_path(cfg)
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
-def _finalize_state_only(
+def _save_preview_records(cfg: Config, data: dict) -> None:
+    write_text_atomic(
+        _preview_record_path(cfg), json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    )
+
+
+def _load_preview_record(cfg: Config, chapter: int) -> dict | None:
+    record = _load_preview_records(cfg).get(str(chapter))
+    return record if isinstance(record, dict) else None
+
+
+def _remove_preview_record(cfg: Config, chapter: int) -> None:
+    path = _preview_record_path(cfg)
+    if not path.exists():
+        return
+    records = _load_preview_records(cfg)
+    if str(chapter) not in records:
+        return
+    records.pop(str(chapter), None)
+    _save_preview_records(cfg, records)
+
+
+def _to_preview_patches(
+    file_patches: list[FilePatch], warns: list[str]
+) -> list[PreviewPatch]:
+    counters: dict[str, int] = {}
+    out: list[PreviewPatch] = []
+    for patch in file_patches:
+        index = counters.get(patch.group, 0)
+        counters[patch.group] = index + 1
+        out.append(
+            PreviewPatch(
+                patch_id=f"{patch.group}:{index}",
+                group=patch.group,
+                path=patch.path,
+                description=patch.description,
+                diff=render_patch_diff(patch),
+                evidence=list(patch.evidence),
+                warnings=list(warns),
+                new_text=patch.new_text,
+            )
+        )
+    return out
+
+
+def _preview_fingerprint(story: Story, chapter: int, patch_paths: list[str]) -> str:
+    rels = list(STATE_FILES) + [
+        f"chapters/ch-{chapter:03d}.draft.md",
+        f"chapters/ch-{chapter:03d}.md",
+        f"outline/chapters/ch-{chapter:03d}.beats.md",
+        *[Path(str(p)).as_posix() for p in patch_paths],
+    ]
+    entries: list[list[str]] = []
+    for rel in sorted(set(rels)):
+        path = story.resolve(rel)
+        if path.exists() and path.is_file():
+            digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        else:
+            digest = "<missing>"
+        entries.append([rel, digest])
+    payload = json.dumps(entries, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _preview_from_record(record: dict, chapter: int) -> FinalizePreview:
+    patches: list[PreviewPatch] = []
+    raw_patches = record.get("patches")
+    if isinstance(raw_patches, list):
+        for item in raw_patches:
+            if not isinstance(item, dict):
+                continue
+            patch_id = item.get("patch_id")
+            group = item.get("group")
+            path = item.get("path")
+            if not all(isinstance(x, str) for x in (patch_id, group, path)):
+                continue
+            new_text = item.get("new_text")
+            patches.append(
+                PreviewPatch(
+                    patch_id=patch_id,
+                    group=group,
+                    path=path,
+                    description=str(item.get("description") or ""),
+                    diff=str(item.get("diff") or ""),
+                    evidence=_str_list(item.get("evidence")),
+                    warnings=_str_list(item.get("warnings")),
+                    new_text=new_text if isinstance(new_text, str) else "",
+                )
+            )
+    return FinalizePreview(
+        chapter=chapter,
+        summary=str(record.get("summary") or ""),
+        events=_str_list(record.get("events")),
+        new_threads=_str_list(record.get("new_threads")),
+        close_threads=_str_list(record.get("close_threads")),
+        milestones=_str_list(record.get("milestones")),
+        patches=patches,
+        warnings=_str_list(record.get("warnings")),
+        fingerprint=str(record.get("fingerprint") or ""),
+        state_only=bool(record.get("state_only")),
+        skip_state=bool(record.get("skip_state")),
+    )
+
+
+def prepare_finalize(
     story: Story,
     cfg: Config,
     chapter: int,
     *,
     client=None,
-    yes: bool = False,
-    confirm: Callable[[FilePatch], bool] | None = None,
-    out: Callable[[str], None] = print,
-    today: str,
+    skip_state: bool = False,
+    state_only: bool = False,
+    today: str | None = None,
+    cancel_check: Callable[[], None] | None = None,
+) -> FinalizePreview:
+    if skip_state and state_only:
+        raise ValidationError("Không thể dùng đồng thời --skip-state và --state-only.")
+    today = today or date.today().isoformat()
+
+    proposal: StateProposal | None = None
+    proposal_dict: dict | None = None
+    warns: list[str] = []
+    file_patches: list[FilePatch] = []
+    new_pending_snapshot: dict | None = None
+
+    if state_only:
+        chapter_path = story.chapter(chapter)
+        if not chapter_path.exists():
+            raise ValidationError(
+                f"Chưa có chương chính thức {chapter}: {story.rel(chapter_path)}"
+            )
+        chapter_text = read_doc(chapter_path).body.strip()
+        raw = _load_pending_raw(cfg.cache_dir)
+        entry = raw.get(str(chapter))
+        if entry is None:
+            warns = [
+                f"Không có state-pending cho chương {chapter}. "
+                f"Không có state nào đang chờ cho chương {chapter}."
+            ]
+        else:
+            pending_paths = list(entry["paths"])
+            snapshot = entry.get("proposal")
+            if snapshot is not None:
+                proposal = _proposal_from_dict(snapshot, chapter)
+                proposal_dict = snapshot
+                file_patches, warns = build_patches(
+                    story, cfg, chapter, proposal, chapter_text, client=client, today=today
+                )
+            else:
+                if client is None:
+                    raise ValidationError(
+                        "Cần client để tạo proposal state cho --state-only "
+                        "khi chưa có đề xuất state đã lưu."
+                    )
+                summary_text = generate_summary(story, cfg, chapter, chapter_text, client=client)
+                proposal = generate_state_proposal(
+                    story,
+                    cfg,
+                    chapter,
+                    chapter_text=chapter_text,
+                    summary_text=summary_text,
+                    client=client,
+                )
+                file_patches, warns = build_patches(
+                    story, cfg, chapter, proposal, chapter_text, client=client, today=today
+                )
+                proposal_dict = _proposal_to_dict(proposal)
+                new_pending_snapshot = {
+                    "paths": list(STATE_FILES),
+                    "proposal": proposal_dict,
+                }
+            if set(pending_paths) != set(STATE_FILES):
+                pending_set = set(pending_paths)
+                file_patches = [p for p in file_patches if p.path in pending_set]
+        patches = _to_preview_patches(file_patches, warns)
+    else:
+        draft_path = story.draft(chapter)
+        if not draft_path.exists():
+            raise ValidationError(
+                f"Chưa có bản nháp chương {chapter}: {story.rel(draft_path)}"
+            )
+        draft_doc = read_doc(draft_path)
+        chapter_text = draft_doc.body.strip()
+        beat_path = story.beats(chapter)
+        if not beat_path.exists():
+            raise ValidationError(
+                f"Chưa có file beat cho chương {chapter}: {story.rel(beat_path)}"
+            )
+        load_beat(story, chapter)
+        if skip_state:
+            patches = []
+        else:
+            if client is None:
+                raise ValidationError(
+                    "Cần client model cho finalize (trừ --skip-state)."
+                )
+            summary_text = generate_summary(story, cfg, chapter, chapter_text, client=client)
+            proposal = generate_state_proposal(
+                story,
+                cfg,
+                chapter,
+                chapter_text=chapter_text,
+                summary_text=summary_text,
+                client=client,
+            )
+            file_patches, warns = build_patches(
+                story, cfg, chapter, proposal, chapter_text, client=client, today=today
+            )
+            proposal_dict = _proposal_to_dict(proposal)
+            patches = _to_preview_patches(file_patches, warns)
+
+    if cancel_check is not None:
+        cancel_check()
+    if new_pending_snapshot is not None:
+        raw_pending = _load_pending_raw(cfg.cache_dir)
+        raw_pending[str(chapter)] = new_pending_snapshot
+        save_pending(cfg.cache_dir, raw_pending)
+
+    summary = proposal.summary if proposal is not None else ""
+    events = list(proposal.events) if proposal is not None else []
+    new_threads = list(proposal.new_threads) if proposal is not None else []
+    close_threads = list(proposal.close_threads) if proposal is not None else []
+    milestones = list(proposal.milestones) if proposal is not None else []
+    fingerprint = _preview_fingerprint(story, chapter, [p.path for p in patches])
+    preview = FinalizePreview(
+        chapter=chapter,
+        summary=summary,
+        events=events,
+        new_threads=new_threads,
+        close_threads=close_threads,
+        milestones=milestones,
+        patches=patches,
+        warnings=list(warns),
+        fingerprint=fingerprint,
+        state_only=bool(state_only),
+        skip_state=bool(skip_state),
+    )
+    record = {
+        "fingerprint": fingerprint,
+        "state_only": bool(state_only),
+        "skip_state": bool(skip_state),
+        "summary": summary,
+        "events": events,
+        "new_threads": new_threads,
+        "close_threads": close_threads,
+        "milestones": milestones,
+        "proposal": proposal_dict,
+        "patches": [
+            {
+                "patch_id": p.patch_id,
+                "group": p.group,
+                "path": p.path,
+                "description": p.description,
+                "diff": p.diff,
+                "evidence": list(p.evidence),
+                "warnings": list(p.warnings),
+                "new_text": p.new_text,
+            }
+            for p in patches
+        ],
+        "warnings": list(warns),
+    }
+    records = _load_preview_records(cfg)
+    records[str(chapter)] = record
+    _save_preview_records(cfg, records)
+    return preview
+
+
+def _select_preview_patches(
+    preview: FinalizePreview, accept_patch_ids
+) -> list[PreviewPatch]:
+    if accept_patch_ids is _REJECT_ALL:
+        return []
+    if not accept_patch_ids:
+        return list(preview.patches)
+    by_id = {p.patch_id: p for p in preview.patches}
+    by_group: dict[str, list[PreviewPatch]] = {}
+    for patch in preview.patches:
+        by_group.setdefault(patch.group, []).append(patch)
+    chosen_ids: set[str] = set()
+    for raw in accept_patch_ids:
+        ident = str(raw)
+        if ident in by_id:
+            chosen_ids.add(by_id[ident].patch_id)
+        elif ident in by_group:
+            for patch in by_group[ident]:
+                chosen_ids.add(patch.patch_id)
+        else:
+            raise ValidationError(f"Không có patch nào khớp id/nhóm: {ident}")
+    return [p for p in preview.patches if p.patch_id in chosen_ids]
+
+
+def commit_finalize(
+    story: Story,
+    cfg: Config,
+    chapter: int,
+    *,
+    accept_patch_ids: list[str] | None = None,
+    preview: FinalizePreview | None = None,
     search=None,
+    today: str | None = None,
 ) -> FinalizeResult:
+    today = today or date.today().isoformat()
+    record = _load_preview_record(cfg, chapter)
+    if preview is None:
+        if record is None:
+            raise ConflictError(
+                f"Chưa có bản xem trước cho chương {chapter}. Hãy xem trước lại."
+            )
+        preview = _preview_from_record(record, chapter)
+
+    if _preview_fingerprint(story, chapter, [p.path for p in preview.patches]) != preview.fingerprint:
+        raise ConflictError("Dữ liệu đã thay đổi từ lúc xem trước. Hãy xem trước lại.")
+
+    selected = _select_preview_patches(preview, accept_patch_ids)
+    selected_ids = {p.patch_id for p in selected}
+    applied = [p.path for p in selected]
+    rejected = [p.path for p in preview.patches if p.patch_id not in selected_ids]
+
+    proposal_dict: dict | None = None
+    if record is not None and record.get("fingerprint") == preview.fingerprint:
+        raw_proposal = record.get("proposal")
+        if isinstance(raw_proposal, dict):
+            proposal_dict = raw_proposal
+
+    existing_pending = _load_pending_raw(cfg.cache_dir)
+    raw_pending = {
+        key: {"paths": list(entry["paths"]), "proposal": entry["proposal"]}
+        for key, entry in existing_pending.items()
+    }
+    if preview.skip_state:
+        raw_pending[str(chapter)] = {"paths": list(STATE_FILES), "proposal": None}
+    elif rejected:
+        raw_pending[str(chapter)] = {"paths": rejected, "proposal": proposal_dict}
+    else:
+        raw_pending.pop(str(chapter), None)
+    pending_changed = raw_pending != existing_pending
+
     chapter_path = story.chapter(chapter)
-    if not chapter_path.exists():
-        raise HarnessError(f"Chưa có chương chính thức {chapter}: {story.rel(chapter_path)}")
-    chapter_text = read_doc(chapter_path).body.strip()
+    beat_path = story.beats(chapter)
+    draft_path = story.draft(chapter)
 
-    raw = _load_pending_raw(cfg.cache_dir)
-    entry = raw.get(str(chapter))
-    if entry is None:
-        return FinalizeResult(
-            chapter,
-            chapter_path,
-            [],
-            [],
-            [f"Không có state nào đang chờ cho chương {chapter}."],
-        )
+    chapter_meta: dict | None = None
+    chapter_text = ""
+    beat_doc: Doc | None = None
+    beat_meta: dict | None = None
+    if not preview.state_only:
+        draft_doc = read_doc(draft_path)
+        chapter_text = draft_doc.body.strip()
+        beat = load_beat(story, chapter)
+        beat_doc = read_doc(beat_path)
+        beat_meta = dict(beat_doc.meta)
+        beat_meta["status"] = "final"
+        chapter_meta = {
+            "chapter": chapter,
+            "title": beat.title,
+            "pov": beat.pov,
+            "words": count_words(chapter_text),
+            "status": "final",
+            "finalized": today,
+        }
+        if draft_doc.meta.get("sources"):
+            chapter_meta["sources"] = list(draft_doc.meta["sources"])
 
-    pending_paths = list(entry["paths"])
-    snapshot = entry.get("proposal")
-    proposal_dict_for_pending = snapshot
-
-    if snapshot is not None:
-        proposal = _proposal_from_dict(snapshot, chapter)
-        patches, warns = build_patches(
-            story, cfg, chapter, proposal, chapter_text, client=client, today=today
-        )
-        pending_set = set(pending_paths)
-        patches = [patch for patch in patches if patch.path in pending_set]
-    else:
-        if client is None:
-            raise ConfigError("Cần client model cho --state-only khi chưa có đề xuất state đã lưu.")
-        summary_text = generate_summary(story, cfg, chapter, chapter_text, client=client)
-        proposal = generate_state_proposal(
-            story,
-            cfg,
-            chapter,
-            chapter_text=chapter_text,
-            summary_text=summary_text,
-            client=client,
-        )
-        patches, warns = build_patches(
-            story, cfg, chapter, proposal, chapter_text, client=client, today=today
-        )
-        proposal_dict_for_pending = _proposal_to_dict(proposal)
-        if set(pending_paths) != set(STATE_FILES):
-            pending_set = set(pending_paths)
-            patches = [patch for patch in patches if patch.path in pending_set]
-
-    accepted: list[FilePatch] = []
-    rejected: list[FilePatch] = []
-    for patch in patches:
-        out(render_patch_diff(patch))
-        ok = yes or (confirm is not None and bool(confirm(patch)))
-        (accepted if ok else rejected).append(patch)
-
-    accepted_paths = [p.path for p in accepted]
-    rejected_paths = [p.path for p in rejected]
-    raw = _load_pending_raw(cfg.cache_dir)
-    if rejected_paths:
-        raw[str(chapter)] = {"paths": rejected_paths, "proposal": proposal_dict_for_pending}
-    else:
-        raw.pop(str(chapter), None)
-    snapshot = _snapshot_files(
+    pending_path = _pending_path(cfg.cache_dir)
+    preview_path = _preview_record_path(cfg)
+    index_cache_path = cfg.cache_dir / "index.json"
+    snapshot = snapshot_files(
         [
-            _pending_path(cfg.cache_dir),
+            chapter_path,
+            beat_path,
+            draft_path,
+            pending_path,
             story.index_md,
-            *[story.resolve(p.path) for p in accepted],
+            index_cache_path,
+            preview_path,
+            *[story.resolve(p.path) for p in preview.patches],
+            *[story.resolve(path) for path in applied],
+            *[story.resolve(path) for path in rejected],
         ]
     )
     try:
-        for patch in accepted:
-            _write_patch(cfg, story, patch)
-        save_pending(cfg.cache_dir, raw)
-        rebuild_index(story, cfg)
-        if search is not None:
-            search.rebuild(story)
+        if preview.state_only:
+            if applied:
+                for patch in selected:
+                    _write_patch(cfg, story, patch)
+            if pending_changed:
+                save_pending(cfg.cache_dir, raw_pending)
+            if applied or pending_changed:
+                rebuild_index(story, cfg)
+                if search is not None:
+                    search.rebuild(story)
+        else:
+            if chapter_path.exists():
+                backup_file(cfg.cache_dir, chapter_path)
+            assert chapter_meta is not None and beat_doc is not None and beat_meta is not None
+            write_doc(chapter_path, Doc(chapter_meta, chapter_text + "\n"))
+            write_doc(beat_path, Doc(beat_meta, beat_doc.body))
+            for patch in selected:
+                _write_patch(cfg, story, patch)
+            save_pending(cfg.cache_dir, raw_pending)
+            rebuild_index(story, cfg)
+            if search is not None:
+                search.rebuild(story)
+            # Chỉ xoá nháp sau khi mọi file và index đã ghi thành công.
+            draft_path.unlink(missing_ok=True)
+        _remove_preview_record(cfg, chapter)
     except BaseException:
-        _restore_files(snapshot)
+        restore_files(snapshot)
         raise
-    return FinalizeResult(chapter, chapter_path, accepted_paths, rejected_paths, warns)
+    return FinalizeResult(chapter, chapter_path, applied, rejected, list(preview.warnings))
 
 
 def finalize_chapter(
@@ -704,115 +1052,56 @@ def finalize_chapter(
     today: str | None = None,
     search=None,
 ) -> FinalizeResult:
-    if skip_state and state_only:
-        raise HarnessError("Không thể dùng đồng thời --skip-state và --state-only.")
     today = today or date.today().isoformat()
-
-    if state_only:
-        return _finalize_state_only(
-            story,
-            cfg,
-            chapter,
-            client=client,
-            yes=yes,
-            confirm=confirm,
-            out=out,
-            today=today,
-            search=search,
-        )
-
-    draft_path = story.draft(chapter)
-    if not draft_path.exists():
-        raise HarnessError(f"Chưa có bản nháp chương {chapter}: {story.rel(draft_path)}")
-    draft_doc = read_doc(draft_path)
-    chapter_text = draft_doc.body.strip()
-
-    beat = load_beat(story, chapter)
-
-    accepted: list[FilePatch] = []
-    rejected: list[FilePatch] = []
-    warns: list[str] = []
-
-    # Phase A: propose state and collect confirmation; nothing is written yet.
-    proposal: StateProposal | None = None
-    if not skip_state:
-        if client is None:
-            raise ConfigError("Cần client model cho finalize (trừ --skip-state).")
-        summary_text = generate_summary(story, cfg, chapter, chapter_text, client=client)
-        proposal = generate_state_proposal(
-            story,
-            cfg,
-            chapter,
-            chapter_text=chapter_text,
-            summary_text=summary_text,
-            client=client,
-        )
-        patches, warns = build_patches(
-            story, cfg, chapter, proposal, chapter_text, client=client, today=today
-        )
-        for patch in patches:
-            out(render_patch_diff(patch))
-            ok = yes or (confirm is not None and bool(confirm(patch)))
-            (accepted if ok else rejected).append(patch)
-
-    accepted_paths = [p.path for p in accepted]
-    rejected_paths = [p.path for p in rejected]
-    warns = list(warns)
-
-    # Phase B: write.
-    chapter_path = story.chapter(chapter)
-    if chapter_path.exists():
-        backup_file(cfg.cache_dir, chapter_path)
-
-    meta = {
-        "chapter": chapter,
-        "title": beat.title,
-        "pov": beat.pov,
-        "words": count_words(chapter_text),
-        "status": "final",
-        "finalized": today,
-    }
-    if draft_doc is not None and draft_doc.meta.get("sources"):
-        meta["sources"] = list(draft_doc.meta["sources"])
-    beat_path = story.beats(chapter)
-    beat_doc = read_doc(beat_path)
-    beat_meta = dict(beat_doc.meta)
-    beat_meta["status"] = "final"
-
-    raw_pending = _load_pending_raw(cfg.cache_dir)
-    if skip_state:
-        raw_pending[str(chapter)] = {"paths": list(STATE_FILES), "proposal": None}
-    elif rejected_paths:
-        raw_pending[str(chapter)] = {
-            "paths": rejected_paths,
-            "proposal": _proposal_to_dict(proposal) if proposal is not None else None,
-        }
-    else:
-        raw_pending.pop(str(chapter), None)
-
-    draft_path = story.draft(chapter)
-    snapshot = _snapshot_files(
-        [
-            chapter_path,
-            beat_path,
-            draft_path,
-            _pending_path(cfg.cache_dir),
-            story.index_md,
-            *[story.resolve(p.path) for p in accepted],
-        ]
+    preview = prepare_finalize(
+        story,
+        cfg,
+        chapter,
+        client=client,
+        skip_state=skip_state,
+        state_only=state_only,
+        today=today,
     )
-    try:
-        write_doc(chapter_path, Doc(meta, chapter_text + "\n"))
-        write_doc(beat_path, Doc(beat_meta, beat_doc.body))
-        for patch in accepted:
-            _write_patch(cfg, story, patch)
-        save_pending(cfg.cache_dir, raw_pending)
-        rebuild_index(story, cfg)
-        if search is not None:
-            search.rebuild(story)
-        # Chỉ xoá nháp sau khi mọi file và index đã ghi thành công.
-        draft_path.unlink(missing_ok=True)
-    except BaseException:
-        _restore_files(snapshot)
-        raise
-    return FinalizeResult(chapter, chapter_path, accepted_paths, rejected_paths, warns)
+    accepted_ids: list[str] = []
+    for patch in preview.patches:
+        diff = patch.diff or render_patch_diff(
+            FilePatch(
+                patch.group,
+                patch.path,
+                None,
+                patch.new_text,
+                patch.description,
+                list(patch.evidence),
+            )
+        )
+        out(diff)
+        file_patch = FilePatch(
+            patch.group,
+            patch.path,
+            None,
+            patch.new_text,
+            patch.description,
+            list(patch.evidence),
+        )
+        ok = yes or (confirm is not None and bool(confirm(file_patch)))
+        if ok:
+            accepted_ids.append(patch.patch_id)
+    if preview.state_only and not preview.patches:
+        for warning in preview.warnings:
+            out(warning)
+    if yes:
+        accept_patch_ids: object = None
+    elif preview.patches and not accepted_ids:
+        accept_patch_ids = _REJECT_ALL
+    else:
+        accept_patch_ids = accepted_ids
+    return commit_finalize(
+        story,
+        cfg,
+        chapter,
+        accept_patch_ids=accept_patch_ids,
+        preview=preview,
+        search=search,
+        today=today,
+    )
+
