@@ -22,6 +22,7 @@ from ..errors import HarnessError, ValidationError
 from ..library import Library
 from .deps import LockManager, SearchCache, ServerState, error_body, http_error
 from .routes_core import router as core_router
+from .routes_data import router as data_router
 from .runtime import app_home
 
 # Path chứa mã hoá nguy hiểm (%2f '/', %5c '\', %2e '.') — không route hợp lệ nào cần.
@@ -175,4 +176,5 @@ def create_app(
         return {"status": "ok", "version": __version__}
 
     app.include_router(core_router)
+    app.include_router(data_router)
     return app
