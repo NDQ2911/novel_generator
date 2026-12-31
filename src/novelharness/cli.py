@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import secrets
 import sys
 from pathlib import Path
 
@@ -70,6 +71,20 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--limit", type=int, default=10)
     p.add_argument("--all", dest="all", action="store_true",
                    help="Tìm cả ngoài canon (ghi chú, nháp, beats, sự kiện, chat...)")
+
+    p = sub.add_parser("serve", help="Chạy server API cục bộ (FastAPI) cho ứng dụng Flutter")
+    p.add_argument("--port", type=int, default=8765, help="Cổng lắng nghe (mặc định: 8765)")
+    p.add_argument(
+        "--library",
+        default=str(Path.home() / "Documents" / "NovelHarness"),
+        help="Thư mục thư viện truyện (mặc định: ~/Documents/NovelHarness)",
+    )
+    p.add_argument("--token", default=None, help="Token xác thực (mặc định: tự sinh mỗi lần chạy)")
+    p.add_argument(
+        "--home",
+        default=None,
+        help="Thư mục app-local chứa runtime.json và log (mặc định: tự động)",
+    )
 
     return parser
 
@@ -290,6 +305,27 @@ def _cmd_search(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_serve(root: Path, args: argparse.Namespace) -> int:
+    try:
+        import uvicorn
+
+        from .server.app import create_app
+        from .server.runtime import write_runtime
+    except ImportError:
+        print('Thiếu fastapi/uvicorn. Cài bằng: pip install -e ".[server]"')
+        return 1
+    library = Path(args.library).expanduser()
+    home = Path(args.home).expanduser() if args.home else None
+    token = args.token or secrets.token_urlsafe(32)
+    library.mkdir(parents=True, exist_ok=True)
+    rt = write_runtime(port=args.port, token=token, library=library, home=home)
+    print(f"Server chạy tại http://127.0.0.1:{args.port} — token: {token}")
+    print(f"Runtime: {rt}")
+    app = create_app(library=library, token=token, home=home)
+    uvicorn.run(app, host="127.0.0.1", port=args.port, log_level="info")
+    return 0
+
+
 _COMMANDS = {
     "init": _cmd_init,
     "doctor": _cmd_doctor,
@@ -301,6 +337,7 @@ _COMMANDS = {
     "finalize": _cmd_finalize,
     "beats": _cmd_beats,
     "search": _cmd_search,
+    "serve": _cmd_serve,
 }
 
 
