@@ -12,6 +12,7 @@ pytest.importorskip("fastapi")
 from conftest_server import server_env  # noqa: E402,F401 - fixture cho pytest
 
 from novelharness.frontmatter import read_doc, write_doc  # noqa: E402
+from novelharness.server import routes_data  # noqa: E402
 from novelharness.state_files import STATE_FIELDS  # noqa: E402
 
 LAM_ENCODED = "L%C3%A2m%20Thanh"
@@ -1358,6 +1359,257 @@ def test_notes_crud_filters_and_linked_chapters(server_env):
     resp = env.client.get(f"{base}/notes", headers=env.headers)
     assert resp.status_code == 200, resp.text
     assert any(w.startswith("hong.md:") for w in resp.json()["warnings"])
+
+
+# ---------------------------------------------------------------------------
+# Corrupt files & rollback hardening
+# ---------------------------------------------------------------------------
+
+
+def test_entities_list_surfaces_corrupt_file_warnings(server_env):
+    env = server_env
+    base = _base(env)
+    _create_character(env, "Lâm Thanh")
+    resp = env.client.post(
+        f"{base}/entities",
+        headers=env.headers,
+        json={"type": "location", "name": "Bến Cảng"},
+    )
+    assert resp.status_code == 201, resp.text
+
+    chars = _story_root(env) / "bible" / "characters"
+    locs = _story_root(env) / "bible" / "locations"
+    # Frontmatter thiếu dấu đóng
+    (chars / "hong.md").write_text("---\nname: Hỏng\n", encoding="utf-8")
+    # Slug không hợp lệ (chữ hoa)
+    (chars / "Bad_Slug.md").write_text(
+        "---\nname: X\n---\n\n# X\n", encoding="utf-8"
+    )
+    # index.md và file không phải .md phải bị bỏ qua, không cảnh báo
+    (chars / "index.md").write_text("---\n[\n", encoding="utf-8")
+    (chars / "ghi-chu.txt").write_text("không phải md", encoding="utf-8")
+    # Lỗi YAML ở thư mục loại khác
+    (locs / "hong-loc.md").write_text("---\ntitle: [\n---\n", encoding="utf-8")
+
+    resp = env.client.get(f"{base}/entities", headers=env.headers)
+    assert resp.status_code == 200, resp.text
+    data = resp.json()
+    assert [e["slug"] for e in data["entities"]] == ["lam-thanh", "ben-cang"]
+    warnings = data["warnings"]
+    assert len(warnings) == 3
+    assert any("hong.md" in w for w in warnings)
+    assert any("Bad_Slug.md" in w for w in warnings)
+    assert any("hong-loc.md" in w for w in warnings)
+    assert not any("index.md" in w for w in warnings)
+    assert not any("ghi-chu.txt" in w for w in warnings)
+
+    # Lọc type -> chỉ cảnh báo file trong thư mục loại đó
+    chars_data = env.client.get(
+        f"{base}/entities?type=character", headers=env.headers
+    ).json()
+    assert [e["slug"] for e in chars_data["entities"]] == ["lam-thanh"]
+    assert len(chars_data["warnings"]) == 2
+    assert any("hong.md" in w for w in chars_data["warnings"])
+    assert any("Bad_Slug.md" in w for w in chars_data["warnings"])
+    assert not any("hong-loc.md" in w for w in chars_data["warnings"])
+
+    locs_data = env.client.get(
+        f"{base}/entities?type=location", headers=env.headers
+    ).json()
+    assert [e["slug"] for e in locs_data["entities"]] == ["ben-cang"]
+    assert len(locs_data["warnings"]) == 1
+    assert "hong-loc.md" in locs_data["warnings"][0]
+
+    _assert_error(
+        env.client.get(f"{base}/entities?type=monster", headers=env.headers),
+        422,
+        "du_lieu_khong_hop_le",
+    )
+
+
+def test_state_put_rolls_back_when_write_raises_or_verification_fails(
+    server_env, monkeypatch
+):
+    env = server_env
+    base = _base(env)
+    state_path = _story_root(env) / "state" / "character-states.md"
+    original = (
+        "# Trạng thái nhân vật\n\n"
+        "### Cũ\n"
+        "- Vị trí: Nhà\n"
+        "- Cập nhật đến chương: 2\n"
+    )
+    state_path.write_text(original, encoding="utf-8", newline="\n")
+    original_bytes = state_path.read_bytes()
+    real_write = routes_data.write_file_safe
+
+    def _put():
+        return env.client.put(
+            f"{base}/states/{LAM_ENCODED}",
+            headers=env.headers,
+            json={"values": {"Vị trí": "X"}},
+        )
+
+    # Ghi nội dung không chứa tên mục -> verify sau ghi thất bại -> restore + 422
+    def write_without_target(cache_dir, path, text):
+        path.write_text(
+            "# Trạng thái nhân vật\n\n### Người Khác\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+
+    monkeypatch.setattr(routes_data, "write_file_safe", write_without_target)
+    _assert_error(_put(), 422, "du_lieu_khong_hop_le")
+    assert state_path.read_bytes() == original_bytes
+    listed = env.client.get(f"{base}/states", headers=env.headers).json()
+    assert [s["name"] for s in listed["states"]] == ["Cũ"]
+
+    # Ghi frontmatter hỏng -> đọc lại lỗi -> restore + 422
+    def write_broken_yaml(cache_dir, path, text):
+        path.write_text("---\nname: [\n---\n", encoding="utf-8", newline="\n")
+
+    monkeypatch.setattr(routes_data, "write_file_safe", write_broken_yaml)
+    _assert_error(_put(), 422, "du_lieu_khong_hop_le")
+    assert state_path.read_bytes() == original_bytes
+
+    # Ghi dở rồi ném lỗi -> restore + ném lại lỗi gốc
+    def write_then_raise(cache_dir, path, text):
+        path.write_text("rác", encoding="utf-8", newline="\n")
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(routes_data, "write_file_safe", write_then_raise)
+    with pytest.raises(RuntimeError, match="disk full"):
+        _put()
+    assert state_path.read_bytes() == original_bytes
+
+    # File chưa tồn tại: verify fail -> file mới bị xoá khỏi đĩa
+    state_path.unlink()
+    monkeypatch.setattr(routes_data, "write_file_safe", write_without_target)
+    _assert_error(_put(), 422, "du_lieu_khong_hop_le")
+    assert not state_path.exists()
+
+    # Ghi thật hoạt động lại bình thường
+    monkeypatch.setattr(routes_data, "write_file_safe", real_write)
+    resp = _put()
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["name"] == "Lâm Thanh"
+
+
+def test_thread_patch_rolls_back_when_write_raises_or_verification_fails(
+    server_env, monkeypatch
+):
+    env = server_env
+    base = _base(env)
+    path = _seed_threads(env)
+    original_bytes = path.read_bytes()
+    real_write = routes_data.write_file_safe
+
+    def _patch():
+        return env.client.patch(
+            f"{base}/threads/T1", headers=env.headers, json={"closed": True}
+        )
+
+    # Ghi nội dung không còn tid -> verify sau ghi thất bại -> restore + 422
+    def write_without_target(cache_dir, p, text):
+        p.write_text("# Mối dây\n\n", encoding="utf-8", newline="\n")
+
+    monkeypatch.setattr(routes_data, "write_file_safe", write_without_target)
+    _assert_error(_patch(), 422, "du_lieu_khong_hop_le")
+    assert path.read_bytes() == original_bytes
+
+    # Ghi frontmatter hỏng -> đọc lại lỗi -> restore + 422
+    def write_broken_yaml(cache_dir, p, text):
+        p.write_text("---\nname: [\n---\n", encoding="utf-8", newline="\n")
+
+    monkeypatch.setattr(routes_data, "write_file_safe", write_broken_yaml)
+    _assert_error(_patch(), 422, "du_lieu_khong_hop_le")
+    assert path.read_bytes() == original_bytes
+
+    # Ghi dở rồi ném lỗi -> restore + ném lại lỗi gốc
+    def write_then_raise(cache_dir, p, text):
+        p.write_text("rác", encoding="utf-8", newline="\n")
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(routes_data, "write_file_safe", write_then_raise)
+    with pytest.raises(RuntimeError, match="disk full"):
+        _patch()
+    assert path.read_bytes() == original_bytes
+
+    # Ghi thật hoạt động lại bình thường
+    monkeypatch.setattr(routes_data, "write_file_safe", real_write)
+    resp = _patch()
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["thread"]["closed_chapter"] == 0
+
+
+def test_corrupt_state_thread_and_docs_handled_gracefully(server_env):
+    env = server_env
+    base = _base(env)
+    _set_stale_threshold(env, 2)
+    _write_chapter(env, 3)
+    state_path = _story_root(env) / "state" / "character-states.md"
+    threads_path = _story_root(env) / "state" / "threads.md"
+    summary_path = _story_root(env) / "state" / "summary.md"
+    changelog_path = _story_root(env) / "state" / "changelog.md"
+
+    # State: YAML frontmatter hỏng / bytes không phải UTF-8
+    for corrupt in (
+        "---\nname: [\n---\n\n### Ai Đó\n".encode("utf-8"),
+        b"\xff\xfe\x00\x80",
+    ):
+        state_path.write_bytes(corrupt)
+        resp = env.client.get(f"{base}/states", headers=env.headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert data["states"] == []
+        assert len(data["warnings"]) == 1
+        assert "character-states.md" in data["warnings"][0]
+        # PUT trên file hỏng -> 422, không ghi đè file hỏng
+        _assert_error(
+            env.client.put(
+                f"{base}/states/{LAM_ENCODED}",
+                headers=env.headers,
+                json={"values": {"Vị trí": "X"}},
+            ),
+            422,
+            "du_lieu_khong_hop_le",
+        )
+        assert state_path.read_bytes() == corrupt
+
+    # Threads: YAML hỏng / không UTF-8 -> rỗng + cảnh báo, không stale warning
+    for corrupt in (
+        b"---\ntitle: [\n---\n\n- [ ] T1 | X | mo o chuong 1\n",
+        b"\xff\xfe\x00\x80",
+    ):
+        threads_path.write_bytes(corrupt)
+        resp = env.client.get(f"{base}/threads", headers=env.headers)
+        assert resp.status_code == 200, resp.text
+        data = resp.json()
+        assert set(data) == {"current_chapter", "threads", "warnings"}
+        assert data["current_chapter"] == 3
+        assert data["threads"] == []
+        assert len(data["warnings"]) == 1
+        assert "threads.md" in data["warnings"][0]
+        _assert_error(
+            env.client.patch(
+                f"{base}/threads/T1", headers=env.headers, json={"closed": True}
+            ),
+            422,
+            "du_lieu_khong_hop_le",
+        )
+        assert threads_path.read_bytes() == corrupt
+
+    # State docs: bytes không hợp lệ -> trả an toàn (không 500), file hợp lệ giữ raw
+    summary_path.write_bytes(b"\xff\xfe\x80")
+    changelog_raw = "# Biên niên\n\n## Chương 1\n- Mục\n"
+    changelog_path.write_text(changelog_raw, encoding="utf-8", newline="\n")
+    resp = env.client.get(f"{base}/state-docs", headers=env.headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"summary": "", "changelog": changelog_raw}
+    changelog_path.write_bytes(b"\xff\xfe")
+    resp = env.client.get(f"{base}/state-docs", headers=env.headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"summary": "", "changelog": ""}
 
 
 # ---------------------------------------------------------------------------

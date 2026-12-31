@@ -9,6 +9,7 @@ from fastapi import APIRouter, Request
 from fastapi.encoders import jsonable_encoder
 
 from ..entities import (
+    ENTITY_DIRS,
     STATE_REL,
     EntityRecord,
     character_events,
@@ -20,7 +21,7 @@ from ..entities import (
     list_entities,
     update_entity,
 )
-from ..errors import ValidationError
+from ..errors import HarnessError, ValidationError
 from ..events import (
     StoryEvent,
     create_event,
@@ -32,6 +33,7 @@ from ..events import (
 )
 from ..frontmatter import read_doc
 from ..filetx import restore_files, snapshot_files, write_file_safe
+from ..library import validate_slug
 from ..notes import (
     Note,
     create_note,
@@ -108,6 +110,31 @@ def _thread_dict(
     }
 
 
+def _entity_scan_warnings(story: Story, type: str | None) -> list[str]:
+    kinds = [type] if type is not None else list(ENTITY_DIRS)
+    warnings: list[str] = []
+    for kind in kinds:
+        directory = story.root / ENTITY_DIRS[kind]
+        if not directory.is_dir():
+            continue
+        try:
+            entries = sorted(directory.iterdir(), key=lambda p: p.name)
+        except OSError as exc:
+            warnings.append(f"{ENTITY_DIRS[kind]}: {exc}")
+            continue
+        for path in entries:
+            if not path.is_file() or path.suffix.casefold() != ".md":
+                continue
+            if path.name.casefold() == "index.md":
+                continue
+            try:
+                validate_slug(path.stem, what="slug thực thể")
+                read_doc(path)
+            except (HarnessError, OSError, UnicodeDecodeError) as exc:
+                warnings.append(f"{path.name}: {exc}")
+    return warnings
+
+
 def _character_known_names(story: Story) -> set[str]:
     known: set[str] = set()
     for record in list_entities(story, type="character"):
@@ -140,7 +167,7 @@ def get_entities(
     records = list_entities(story, type=type)
     return {
         "entities": [_entity_payload(story, record) for record in records],
-        "warnings": [],
+        "warnings": _entity_scan_warnings(story, type),
     }
 
 
@@ -217,8 +244,11 @@ def get_states(story_id: str, request: Request) -> dict:
     path = _state_path(story)
     if not path.is_file():
         return {"states": [], "warnings": []}
-    text = read_doc(path).body
-    states = parse_character_states(text)
+    try:
+        text = read_doc(path).body
+        states = parse_character_states(text)
+    except (HarnessError, OSError, UnicodeDecodeError, ValueError) as exc:
+        return {"states": [], "warnings": [f"{STATE_REL}: {exc}"]}
     return {"states": [asdict(state) for state in states.values()], "warnings": []}
 
 
@@ -247,18 +277,33 @@ def put_state(
     path = _state_path(story)
     with services.locks.hold(story_id):
         snapshot = snapshot_files([path])
-        base_text = _read_body(path, _STATE_DEFAULT_TEXT)
-        chapter = story.latest_official_chapter()
-        new_text = upsert_character_state(
-            base_text, clean_name, values, chapter=chapter
-        )
-        write_file_safe(cfg.cache_dir, path, new_text)
-        updated = parse_character_states(new_text).get(clean_name)
-        if updated is None:
-            restore_files(snapshot)
-            raise ValidationError(
-                f"Không ghi được trạng thái cho nhân vật '{clean_name}'."
+        try:
+            try:
+                base_text = _read_body(path, _STATE_DEFAULT_TEXT)
+            except (HarnessError, OSError, UnicodeDecodeError) as exc:
+                raise ValidationError(
+                    f"File trạng thái hỏng hoặc không đọc được: {exc}"
+                ) from exc
+            chapter = story.latest_official_chapter()
+            new_text = upsert_character_state(
+                base_text, clean_name, values, chapter=chapter
             )
+            write_file_safe(cfg.cache_dir, path, new_text)
+            try:
+                written = read_doc(path).body
+                states = parse_character_states(written)
+            except (HarnessError, OSError, UnicodeDecodeError, ValueError) as exc:
+                raise ValidationError(
+                    f"Không đọc lại được trạng thái sau khi ghi: {exc}"
+                ) from exc
+            updated = states.get(clean_name)
+            if updated is None:
+                raise ValidationError(
+                    f"Không ghi được trạng thái cho nhân vật '{clean_name}'."
+                )
+        except BaseException:
+            restore_files(snapshot)
+            raise
     return asdict(updated)
 
 
@@ -271,7 +316,10 @@ def get_state_docs(story_id: str, request: Request) -> dict:
         path = story.root / rel
         if not path.is_file():
             return ""
-        return path.read_text(encoding="utf-8")
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            return ""
 
     return {
         "summary": _raw("state/summary.md"),
@@ -289,19 +337,27 @@ def get_threads(story_id: str, request: Request) -> dict:
     services = _services(request)
     story, cfg = services.library.open_story(story_id)
     path = _threads_path(story)
-    body = _read_body(path, "")
     current = story.latest_official_chapter()
     threshold = cfg.stale_thread_chapters
-    items = parse_threads(body)
+    try:
+        body = _read_body(path, "")
+        items = parse_threads(body)
+        warnings = stale_thread_warnings(
+            body, current_chapter=current, threshold=threshold
+        )
+    except (HarnessError, OSError, UnicodeDecodeError, ValueError) as exc:
+        return {
+            "current_chapter": current,
+            "threads": [],
+            "warnings": [f"{_THREADS_REL}: {exc}"],
+        }
     return {
         "current_chapter": current,
         "threads": [
             _thread_dict(item, current_chapter=current, threshold=threshold)
             for item in items
         ],
-        "warnings": stale_thread_warnings(
-            body, current_chapter=current, threshold=threshold
-        ),
+        "warnings": warnings,
     }
 
 
@@ -329,30 +385,45 @@ def patch_thread_route(
 
     path = _threads_path(story)
     with services.locks.hold(story_id):
-        old_body = _read_body(path, "")
-        current = story.latest_official_chapter()
-        if not any(item.thread_id == tid for item in parse_threads(old_body)):
-            return {
-                "thread": None,
-                "warnings": [f"Không tìm thấy mối dây {tid}."],
-            }
         snapshot = snapshot_files([path])
-        new_text, patch_warnings = patch_thread(
-            old_body,
-            tid,
-            current_chapter=current,
-            closed=closed,
-            set_deadline=has_deadline,
-            han_chuong=han_chuong if has_deadline else None,
-        )
-        write_file_safe(cfg.cache_dir, path, new_text)
-        updated = next(
-            (item for item in parse_threads(new_text) if item.thread_id == tid),
-            None,
-        )
-        if updated is None:
+        try:
+            try:
+                old_body = _read_body(path, "")
+                current = story.latest_official_chapter()
+                items = parse_threads(old_body)
+            except (HarnessError, OSError, UnicodeDecodeError, ValueError) as exc:
+                raise ValidationError(
+                    f"File mối dây hỏng hoặc không đọc được: {exc}"
+                ) from exc
+            if not any(item.thread_id == tid for item in items):
+                return {
+                    "thread": None,
+                    "warnings": [f"Không tìm thấy mối dây {tid}."],
+                }
+            new_text, patch_warnings = patch_thread(
+                old_body,
+                tid,
+                current_chapter=current,
+                closed=closed,
+                set_deadline=has_deadline,
+                han_chuong=han_chuong if has_deadline else None,
+            )
+            write_file_safe(cfg.cache_dir, path, new_text)
+            try:
+                written = read_doc(path).body
+                updated = next(
+                    (item for item in parse_threads(written) if item.thread_id == tid),
+                    None,
+                )
+            except (HarnessError, OSError, UnicodeDecodeError, ValueError) as exc:
+                raise ValidationError(
+                    f"Không đọc lại được mối dây sau khi ghi: {exc}"
+                ) from exc
+            if updated is None:
+                raise ValidationError(f"Không cập nhật được mối dây {tid}.")
+        except BaseException:
             restore_files(snapshot)
-            raise ValidationError(f"Không cập nhật được mối dây {tid}.")
+            raise
         threshold = cfg.stale_thread_chapters
         thread = _thread_dict(
             updated, current_chapter=current, threshold=threshold
