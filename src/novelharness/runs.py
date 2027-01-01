@@ -1,14 +1,53 @@
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import time
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .config import Config
     from .providers import ChatResult
+
+_SECRET_ENV_SUFFIXES = ("_API_KEY", "_TOKEN")
+_SECRET_PATTERNS = (
+    (re.compile(r"sk-[A-Za-z0-9_\-]{8,}"), "***"),
+    (re.compile(r"AIza[0-9A-Za-z_\-]{20,}"), "***"),
+    (re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-]{8,}"), r"\1***"),
+)
+
+
+def mask_secrets(
+    text: str,
+    cfg: Config | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> str:
+    """Che các giá trị secret trong text trước khi trả ra ngoài/ghi log."""
+    source = os.environ if env is None else env
+    provider_envs: set[str] = set()
+    if cfg is not None:
+        for provider in cfg.providers.values():
+            if provider.api_key_env:
+                provider_envs.add(provider.api_key_env)
+
+    values: set[str] = set()
+    for key, value in source.items():
+        if key in provider_envs or key.endswith(_SECRET_ENV_SUFFIXES):
+            if isinstance(value, str) and len(value) >= 6:
+                values.add(value)
+
+    masked = text
+    for value in sorted(values, key=len, reverse=True):
+        masked = masked.replace(value, "***")
+    for pattern, replacement in _SECRET_PATTERNS:
+        masked = pattern.sub(replacement, masked)
+    return masked
 
 
 class RunLog:

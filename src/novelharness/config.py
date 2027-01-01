@@ -193,6 +193,16 @@ def load_config(root: Path | None = None) -> Config:
             top_p=check_ref.top_p,
             stream=check_ref.stream,
         )
+    # Tương thích ngược: config cũ chưa có model 'chat' thì fallback sang writer.
+    if "chat" not in models:
+        writer_ref = models["writer"]
+        models["chat"] = ModelRef(
+            provider=writer_ref.provider,
+            name=writer_ref.name,
+            temperature=writer_ref.temperature,
+            top_p=writer_ref.top_p,
+            stream=writer_ref.stream,
+        )
 
     check_tbl = _table(data, "check", config_path)
     check_auto = _cfg_bool(check_tbl, "auto", True, config_path)

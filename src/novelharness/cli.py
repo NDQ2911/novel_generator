@@ -25,9 +25,9 @@ from .scaffold import init_project
 from .story import Story
 from .writer import write_chapter
 
-PROMPT_NAMES = (
-    "write", "lookup", "check", "reader", "rewrite", "summarize", "state-update", "beats",
-)
+from .prompts import CORE_PROMPT_NAMES
+
+PROMPT_NAMES = CORE_PROMPT_NAMES
 
 
 def build_parser() -> argparse.ArgumentParser:
