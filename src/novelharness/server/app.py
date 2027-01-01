@@ -23,6 +23,7 @@ from ..library import Library
 from .deps import LockManager, SearchCache, ServerState, error_body, http_error
 from .routes_core import router as core_router
 from .routes_data import router as data_router
+from .routes_story import router as story_router
 from .runtime import app_home
 
 # Path chứa mã hoá nguy hiểm (%2f '/', %5c '\', %2e '.') — không route hợp lệ nào cần.
@@ -177,4 +178,6 @@ def create_app(
 
     app.include_router(core_router)
     app.include_router(data_router)
+    app.include_router(story_router)
+    app.router.add_event_handler("shutdown", services.search_cache.close_all)
     return app
