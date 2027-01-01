@@ -27,7 +27,7 @@ def _previous_chapter_text(story: Story, chapter: int) -> str:
     return tail_text(read_doc(best[1]).body, 500)
 
 
-def suggest_beats(
+def generate_beats_text(
     story: Story,
     cfg: Config,
     chapter: int,
@@ -35,11 +35,8 @@ def suggest_beats(
     client,
     arc: int | None = None,
     stream_out=None,
-) -> Path:
-    target = story.beats(chapter)
-    if target.exists():
-        raise HarnessError(f"File beat đã tồn tại, không ghi đè: {story.rel(target)}")
-
+) -> str:
+    """Gọi model đề xuất beat cho chương, trả text đã strip; không ghi file."""
     arcs_dir = story.root / "outline" / "arcs"
     if arc is not None:
         arc_files = [arcs_dir / f"arc-{arc:02d}.md"]
@@ -72,6 +69,25 @@ def suggest_beats(
     text = (result.text or "").strip()
     if not text:
         raise ProviderError("Phản hồi rỗng hoặc bị chặn")
+    return text
+
+
+def suggest_beats(
+    story: Story,
+    cfg: Config,
+    chapter: int,
+    *,
+    client,
+    arc: int | None = None,
+    stream_out=None,
+) -> Path:
+    target = story.beats(chapter)
+    if target.exists():
+        raise HarnessError(f"File beat đã tồn tại, không ghi đè: {story.rel(target)}")
+
+    text = generate_beats_text(
+        story, cfg, chapter, client=client, arc=arc, stream_out=stream_out
+    )
 
     meta: dict = {
         "chapter": chapter,
