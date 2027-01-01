@@ -21,6 +21,7 @@ from ..config import Config
 from ..errors import HarnessError, ValidationError
 from ..library import Library
 from .deps import LockManager, SearchCache, ServerState, error_body, http_error
+from .routes_ai import router as ai_router
 from .routes_core import router as core_router
 from .routes_data import router as data_router
 from .routes_story import router as story_router
@@ -179,5 +180,6 @@ def create_app(
     app.include_router(core_router)
     app.include_router(data_router)
     app.include_router(story_router)
+    app.include_router(ai_router)
     app.router.add_event_handler("shutdown", services.search_cache.close_all)
     return app

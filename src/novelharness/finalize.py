@@ -614,8 +614,7 @@ def _preview_record_path(cfg: Config) -> Path:
     return cfg.cache_dir / "ui-preview.json"
 
 
-def _load_preview_records(cfg: Config) -> dict:
-    path = _preview_record_path(cfg)
+def _load_preview_records_path(path: Path) -> dict:
     if not path.exists():
         return {}
     try:
@@ -623,6 +622,17 @@ def _load_preview_records(cfg: Config) -> dict:
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def _load_preview_records(cfg: Config) -> dict:
+    return _load_preview_records_path(_preview_record_path(cfg))
+
+
+def load_preview_record(cache_dir: Path, chapter: int) -> dict | None:
+    """Đọc record preview finalize đã lưu trong ``<cache_dir>/ui-preview.json``."""
+    path = Path(cache_dir) / "ui-preview.json"
+    record = _load_preview_records_path(path).get(str(chapter))
+    return record if isinstance(record, dict) else None
 
 
 def _save_preview_records(cfg: Config, data: dict) -> None:

@@ -42,12 +42,15 @@ def write_chapter(
     search: SearchIndex | None = None,
     embedder: Callable[[list[str]], list[list[float]]] | None = None,
     stream_out: Callable[[str], None] | None = None,
+    target_words: int | None = None,
 ) -> WriteResult:
     if lookup not in ("auto", "off"):
         raise ValueError(f"Giá trị lookup không hợp lệ: {lookup!r} (chỉ 'auto' hoặc 'off')")
     ctx = build_base_context(story, cfg, chapter, search=search, embedder=embedder)
     if lookup == "auto":
         ctx = apply_lookup(ctx, story, cfg, client)
+    if target_words is not None:
+        ctx.beat.target_words = target_words
 
     system = load_prompt(cfg.root, "write")
     user = render_user_message(ctx, cfg.language)

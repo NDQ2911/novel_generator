@@ -371,7 +371,9 @@ class SearchIndex:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(self.db_path)
+        # SearchIndex is cached in SearchCache and used from FastAPI threadpool /
+        # SSE worker threads; SQLite serialized mode (threadsafety=3) allows this.
+        self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.last_warning: str | None = None
         self._init_schema()
