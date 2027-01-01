@@ -4,7 +4,7 @@ import re
 from dataclasses import asdict, dataclass
 from datetime import date
 from pathlib import Path
-from typing import Sequence
+from typing import Callable, Sequence
 
 from .config import Config
 from .context import load_beat, select_character_states, tail_text
@@ -383,6 +383,7 @@ def run_check(
     client=None,
     search=None,
     reader: bool = False,
+    cancel_check: Callable[[], None] | None = None,
 ) -> CheckResult:
     draft_path = story.draft(chapter)
     if not draft_path.exists():
@@ -473,6 +474,8 @@ def run_check(
     result_obj = CheckResult(chapter, conclusion, issues, warnings)
     sources = list(draft_doc.meta.get("sources") or [])
     report_path = story.report(chapter)
+    if cancel_check is not None:
+        cancel_check()
     write_text_atomic(report_path, render_report(result_obj, sources))
     result_obj.report_path = report_path
     return result_obj
