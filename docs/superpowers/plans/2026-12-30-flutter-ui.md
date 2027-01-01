@@ -61,11 +61,11 @@
 - `rename_story`: đặt `meta["name"]` trong `bible/premise.md` (giữ key khác; backup + write_doc), `rebuild_index`, trả card; không đổi thư mục.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_filetx.py` và `tests/test_library.py`: snapshot/restore khôi phục cả file mới lẫn file cũ; `write_file_safe` tạo bản backup trong `.harness/history/`; `move_to_trash`; tạo truyện (slug hoá tiếng Việt, trùng tên → `-2`, premise ghi vào `name` + body); list bỏ qua thư mục ẩn và báo warning cho config hỏng; `validate_slug` từ chối `../x`, `/abs`, `A`, `a b`, `""`; `safe_story_path` chặn thoát root; `story_root("../x")` → `ValidationError`; xoá truyện vào `.trash/` và không còn trong list; rename chỉ đổi `meta.name`.
-- [ ] 2. Chạy `.venv\Scripts\python.exe -m pytest -q tests/test_filetx.py tests/test_library.py`; kỳ vọng FAIL (ImportError).
-- [ ] 3. Cài đặt các interface trên (di chuyển `_snapshot_files`/`_restore_files` từ `finalize.py` sang `filetx.py` sau ở Task 7, chưa sửa `finalize.py` ở task này).
-- [ ] 4. Chạy lại 2 file test → PASS; chạy toàn bộ pytest → vẫn xanh.
-- [ ] 5. Commit: `git add src/novelharness/errors.py src/novelharness/filetx.py src/novelharness/library.py src/novelharness/story.py pyproject.toml tests/test_filetx.py tests/test_library.py && git commit -m "feat: add library and file transaction helpers"`.
+- [x] 1. Viết `tests/test_filetx.py` và `tests/test_library.py`: snapshot/restore khôi phục cả file mới lẫn file cũ; `write_file_safe` tạo bản backup trong `.harness/history/`; `move_to_trash`; tạo truyện (slug hoá tiếng Việt, trùng tên → `-2`, premise ghi vào `name` + body); list bỏ qua thư mục ẩn và báo warning cho config hỏng; `validate_slug` từ chối `../x`, `/abs`, `A`, `a b`, `""`; `safe_story_path` chặn thoát root; `story_root("../x")` → `ValidationError`; xoá truyện vào `.trash/` và không còn trong list; rename chỉ đổi `meta.name`.
+- [x] 2. Chạy `.venv\Scripts\python.exe -m pytest -q tests/test_filetx.py tests/test_library.py`; kỳ vọng FAIL (ImportError).
+- [x] 3. Cài đặt các interface trên (di chuyển `_snapshot_files`/`_restore_files` từ `finalize.py` sang `filetx.py` sau ở Task 7, chưa sửa `finalize.py` ở task này).
+- [x] 4. Chạy lại 2 file test → PASS; chạy toàn bộ pytest → vẫn xanh.
+- [x] 5. Commit: `git add src/novelharness/errors.py src/novelharness/filetx.py src/novelharness/library.py src/novelharness/story.py pyproject.toml tests/test_filetx.py tests/test_library.py && git commit -m "feat: add library and file transaction helpers"`.
 
 ### Task 2: Sự kiện có cấu trúc (`events.py`)
 
@@ -88,11 +88,11 @@
 - Route dùng đúng các chữ ký trên.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_events.py`: parse/render roundtrip giữ `participants`; title thiếu → `ValidationError`; importance lạ bị chuẩn hoá `mentioned` + warning nhưng không lỗi; trùng tên giữ mức cao hơn; sort theo chapter/order/tên file, sự kiện không chương xuống cuối; file frontmatter hỏng chỉ sinh warning, các file khác vẫn đọc; create sinh id slug unique, mặc định `status=canon`; update giữ field vắng mặt và tạo backup; delete chuyển file vào `.harness/trash/`; `read_event("../x")` → `ValidationError`; `current_position` chú thích nháp mới hơn.
-- [ ] 2. Chạy `pytest -q tests/test_events.py` → FAIL.
-- [ ] 3. Cài đặt `events.py`.
-- [ ] 4. Chạy test → PASS; chạy toàn bộ pytest → xanh.
-- [ ] 5. Commit: `git add src/novelharness/events.py tests/test_events.py && git commit -m "feat: add structured story events"`.
+- [x] 1. Viết `tests/test_events.py`: parse/render roundtrip giữ `participants`; title thiếu → `ValidationError`; importance lạ bị chuẩn hoá `mentioned` + warning nhưng không lỗi; trùng tên giữ mức cao hơn; sort theo chapter/order/tên file, sự kiện không chương xuống cuối; file frontmatter hỏng chỉ sinh warning, các file khác vẫn đọc; create sinh id slug unique, mặc định `status=canon`; update giữ field vắng mặt và tạo backup; delete chuyển file vào `.harness/trash/`; `read_event("../x")` → `ValidationError`; `current_position` chú thích nháp mới hơn.
+- [x] 2. Chạy `pytest -q tests/test_events.py` → FAIL.
+- [x] 3. Cài đặt `events.py`.
+- [x] 4. Chạy test → PASS; chạy toàn bộ pytest → xanh.
+- [x] 5. Commit: `git add src/novelharness/events.py tests/test_events.py && git commit -m "feat: add structured story events"`.
 
 ### Task 3: Ghi chú (`notes.py`)
 
@@ -109,11 +109,11 @@
 - Response JSON dùng `dataclasses.asdict` + `path: f"notes/{id}.md"` ghép ở server.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_notes.py`: roundtrip frontmatter/body; `linked_chapters` ép `"2"`→`2`, bỏ giá trị rác kèm warning; list lọc theo character/chapter/event; sort updated giảm dần; file YAML hỏng không sập list; create/update/delete (backup + trash); `read_note("../a")` → `ValidationError`.
-- [ ] 2. Chạy `pytest -q tests/test_notes.py` → FAIL.
-- [ ] 3. Cài đặt `notes.py`.
-- [ ] 4. Chạy test → PASS; toàn bộ pytest xanh.
-- [ ] 5. Commit: `git add src/novelharness/notes.py tests/test_notes.py && git commit -m "feat: add story notes CRUD"`.
+- [x] 1. Viết `tests/test_notes.py`: roundtrip frontmatter/body; `linked_chapters` ép `"2"`→`2`, bỏ giá trị rác kèm warning; list lọc theo character/chapter/event; sort updated giảm dần; file YAML hỏng không sập list; create/update/delete (backup + trash); `read_note("../a")` → `ValidationError`.
+- [x] 2. Chạy `pytest -q tests/test_notes.py` → FAIL.
+- [x] 3. Cài đặt `notes.py`.
+- [x] 4. Chạy test → PASS; toàn bộ pytest xanh.
+- [x] 5. Commit: `git add src/novelharness/notes.py tests/test_notes.py && git commit -m "feat: add story notes CRUD"`.
 
 ### Task 4: Helper `state_files` cho state/thread UI
 
@@ -132,11 +132,11 @@
 - `thread_issues(item: ThreadItem, *, current_chapter: int, threshold: int) -> list[str]` trả đúng câu cảnh báo hiện tại; `stale_thread_warnings` gọi lại helper này (message không đổi để test cũ xanh).
 
 **Steps:**
-- [ ] 1. Viết `tests/test_state_files_ui.py`: parse state nhiều nhân vật + marker; ensure tạo mới không nhân đôi khi gọi lại; upsert cập nhật một phần, marker không giảm (`chapter` nhỏ hơn marker cũ giữ marker cũ); rename đổi heading, rename sang tên đã có trả False; remove xoá đúng section, nhân vật khác nguyên vẹn; `patch_thread` đóng/mở/đổi hạn/xoá hạn; thread không tồn tại warning; `stale_thread_warnings` giữ nguyên output cũ.
-- [ ] 2. Chạy `pytest -q tests/test_state_files_ui.py tests/test_state_files.py` → FAIL (file mới).
-- [ ] 3. Cài đặt các helper.
-- [ ] 4. Chạy 2 file test → PASS.
-- [ ] 5. Commit: `git add src/novelharness/state_files.py tests/test_state_files_ui.py && git commit -m "feat: add character state and thread editing helpers"`.
+- [x] 1. Viết `tests/test_state_files_ui.py`: parse state nhiều nhân vật + marker; ensure tạo mới không nhân đôi khi gọi lại; upsert cập nhật một phần, marker không giảm (`chapter` nhỏ hơn marker cũ giữ marker cũ); rename đổi heading, rename sang tên đã có trả False; remove xoá đúng section, nhân vật khác nguyên vẹn; `patch_thread` đóng/mở/đổi hạn/xoá hạn; thread không tồn tại warning; `stale_thread_warnings` giữ nguyên output cũ.
+- [x] 2. Chạy `pytest -q tests/test_state_files_ui.py tests/test_state_files.py` → FAIL (file mới).
+- [x] 3. Cài đặt các helper.
+- [x] 4. Chạy 2 file test → PASS.
+- [x] 5. Commit: `git add src/novelharness/state_files.py tests/test_state_files_ui.py && git commit -m "feat: add character state and thread editing helpers"`.
 
 ### Task 5: Thực thể CRUD + vòng đời state nhân vật (`entities.py`)
 
@@ -157,11 +157,11 @@
 - Mọi thao tác ghi dùng `filetx.snapshot_files`/`restore_files`/`write_file_safe`; sau đổi/danh sách gọi `rebuild_index` (create/update/delete).
 
 **Steps:**
-- [ ] 1. Viết `tests/test_entities.py` (dùng fixture `project`, `cfg` từ `tests/conftest.py`; xem conftest để dùng đúng tên fixture): tạo đủ 4 loại; tạo trùng `name` cùng type → `ConflictError` (cả lúc tạo lẫn đổi tên); tạo character tự thêm section state 6 trường `—` + marker chương chính thức mới nhất (0 khi chưa có chương, N khi đã có chương N); sửa giữ key lạ trong frontmatter; sửa `tinh_cach`/`dac_diem` ghi đúng; đổi tên character đổi heading state (backup state tồn tại); xoá character chuyển file vào `.harness/trash/`, xoá section state, trả warning khi event/note/beat còn tham chiếu; giả lập `write_text_atomic` raise khi ghi state lúc tạo/xoá → file entity/state khôi phục nguyên vẹn; slug traversal (`get_entity("../x")`, `list_entities(type="bad")`); entity hỏng bị bỏ qua không sập list; `status` hỏng giữ nguyên string? (không validate status).
-- [ ] 2. Chạy `pytest -q tests/test_entities.py` → FAIL.
-- [ ] 3. Cài đặt `entities.py`.
-- [ ] 4. Chạy test → PASS; toàn bộ pytest xanh (check `test_phase2.py` không bị ảnh hưởng).
-- [ ] 5. Commit: `git add src/novelharness/entities.py tests/test_entities.py && git commit -m "feat: add entity CRUD with character state lifecycle"`.
+- [x] 1. Viết `tests/test_entities.py` (dùng fixture `project`, `cfg` từ `tests/conftest.py`; xem conftest để dùng đúng tên fixture): tạo đủ 4 loại; tạo trùng `name` cùng type → `ConflictError` (cả lúc tạo lẫn đổi tên); tạo character tự thêm section state 6 trường `—` + marker chương chính thức mới nhất (0 khi chưa có chương, N khi đã có chương N); sửa giữ key lạ trong frontmatter; sửa `tinh_cach`/`dac_diem` ghi đúng; đổi tên character đổi heading state (backup state tồn tại); xoá character chuyển file vào `.harness/trash/`, xoá section state, trả warning khi event/note/beat còn tham chiếu; giả lập `write_text_atomic` raise khi ghi state lúc tạo/xoá → file entity/state khôi phục nguyên vẹn; slug traversal (`get_entity("../x")`, `list_entities(type="bad")`); entity hỏng bị bỏ qua không sập list; `status` hỏng giữ nguyên string? (không validate status).
+- [x] 2. Chạy `pytest -q tests/test_entities.py` → FAIL.
+- [x] 3. Cài đặt `entities.py`.
+- [x] 4. Chạy test → PASS; toàn bộ pytest xanh (check `test_phase2.py` không bị ảnh hưởng).
+- [x] 5. Commit: `git add src/novelharness/entities.py tests/test_entities.py && git commit -m "feat: add entity CRUD with character state lifecycle"`.
 
 ### Task 6: Chỉ mục tìm kiếm tăng dần + hai phạm vi
 
@@ -185,11 +185,11 @@
 - CLI `novel search` thêm cờ `--all`: mặc định giữ hành vi + output cũ (scope canon); `--all` → `scope="all"`.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_search_incremental.py`: (a) tạo entity + note + draft + event canon/draft + beats + state + chat + timeline; `ensure` rồi `search(..., scope="all")` tìm thấy thân note/draft/chat/event, `scope="canon"` không bao giờ trả các path đó và không trả timeline; `canon_only=True` loại note/draft/beats/state/chat/event draft nhưng giữ event canon + timeline; (b) sửa 1 entity: `ensure` trả 1; spy `chunk_text`/hash so sánh: id chunk + vector của file khác còn nguyên trong bảng `vectors`, chunk file sửa đổi; (c) xoá file → chunk bị xoá khỏi `chunks_fts`; (d) file không đổi → `ensure` trả 0; (e) tạo DB schema cũ (`meta.schema_version=1` rác) → mở index tự rebuild 1 lần; (f) `result_item` trả đủ 6 key, snippet chứa từ khoá, event canon `is_canon=True`; (g) CLI `search` mặc định không trả note, `--all` trả note (dùng `capsys`).
-- [ ] 2. Chạy `pytest -q tests/test_search_incremental.py tests/test_retrieval.py tests/test_context.py` → FAIL.
-- [ ] 3. Cài đặt `retrieval.py` + cờ `--all` trong `cli.py`.
-- [ ] 4. Chạy lại → PASS; toàn bộ pytest xanh.
-- [ ] 5. Commit: `git add src/novelharness/retrieval.py src/novelharness/cli.py tests/test_search_incremental.py && git commit -m "feat: incremental search index with canon and all scopes"`.
+- [x] 1. Viết `tests/test_search_incremental.py`: (a) tạo entity + note + draft + event canon/draft + beats + state + chat + timeline; `ensure` rồi `search(..., scope="all")` tìm thấy thân note/draft/chat/event, `scope="canon"` không bao giờ trả các path đó và không trả timeline; `canon_only=True` loại note/draft/beats/state/chat/event draft nhưng giữ event canon + timeline; (b) sửa 1 entity: `ensure` trả 1; spy `chunk_text`/hash so sánh: id chunk + vector của file khác còn nguyên trong bảng `vectors`, chunk file sửa đổi; (c) xoá file → chunk bị xoá khỏi `chunks_fts`; (d) file không đổi → `ensure` trả 0; (e) tạo DB schema cũ (`meta.schema_version=1` rác) → mở index tự rebuild 1 lần; (f) `result_item` trả đủ 6 key, snippet chứa từ khoá, event canon `is_canon=True`; (g) CLI `search` mặc định không trả note, `--all` trả note (dùng `capsys`).
+- [x] 2. Chạy `pytest -q tests/test_search_incremental.py tests/test_retrieval.py tests/test_context.py` → FAIL.
+- [x] 3. Cài đặt `retrieval.py` + cờ `--all` trong `cli.py`.
+- [x] 4. Chạy lại → PASS; toàn bộ pytest xanh.
+- [x] 5. Commit: `git add src/novelharness/retrieval.py src/novelharness/cli.py tests/test_search_incremental.py && git commit -m "feat: incremental search index with canon and all scopes"`.
 
 ### Task 7: Refactor finalize thành preview/commit từng patch
 
@@ -222,11 +222,11 @@
 - `finalize_chapter(story, cfg, chapter, *, client=None, yes=False, skip_state=False, state_only=False, confirm=None, out=print, today=None, search=None) -> FinalizeResult`: gọi `prepare_finalize(..., client=client, skip_state=skip_state, state_only=state_only, today=today)`; nếu `state_only=False` in/confirm từng patch bằng `render_patch_diff(FilePatch(...))` đúng format cũ (`confirm(patch)` nếu không `yes`), sinh `accepted_ids` gồm patch_id được đồng ý; `yes=True` → `accept_patch_ids=None`; gọi `commit_finalize(..., accept_patch_ids=accepted_ids, preview=preview, search=search, today=today)`; trả kết quả. Với preview không có patch (state-only rỗng) in warning như cũ.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_finalize_preview.py`: preview trả patch_id duy nhất dạng `group:i` (đề xuất có 2 `thuc_the_moi` → 2 id khác nhau), diff/evidence/warnings có mặt, chưa ghi file chương/state nào; commit với `accept_patch_ids=[một số id]` chỉ ghi các patch đó, patch còn lại vào pending (đọc `load_pending`), chương chính thức + beat status final + draft bị xoá; commit với tên group nhận cả group; list rỗng/None nhận tất cả; id lạ → `ValidationError`; sửa draft (hoặc state file) sau preview → commit `ConflictError`; preview không tồn tại → commit `ConflictError`; `state_only` với pending có sẵn → preview + commit chỉ áp state, không đổi chương/draft; `state_only` không pending → warning result; skip_state tạo pending toàn bộ STATE_FILES; giả lập `write_file_safe` raise giữa commit → snapshot rollback (chương, beat, draft, state, pending, ui-preview như trước); preview bị huỷ qua `cancel_check` raise → không tạo `ui-preview.json`.
-- [ ] 2. Chạy `pytest -q tests/test_finalize_preview.py tests/test_finalize.py` → FAIL.
-- [ ] 3. Refactor `finalize.py` (di chuyển code Phase A/B hiện có vào prepare/commit, giữ format thông báo CLI cũ).
-- [ ] 4. Chạy các file test finalize + toàn bộ pytest → PASS (94 cũ vẫn xanh).
-- [ ] 5. Commit: `git add src/novelharness/finalize.py tests/test_finalize_preview.py && git commit -m "refactor: split finalize into prepare and per-patch commit"`.
+- [x] 1. Viết `tests/test_finalize_preview.py`: preview trả patch_id duy nhất dạng `group:i` (đề xuất có 2 `thuc_the_moi` → 2 id khác nhau), diff/evidence/warnings có mặt, chưa ghi file chương/state nào; commit với `accept_patch_ids=[một số id]` chỉ ghi các patch đó, patch còn lại vào pending (đọc `load_pending`), chương chính thức + beat status final + draft bị xoá; commit với tên group nhận cả group; list rỗng/None nhận tất cả; id lạ → `ValidationError`; sửa draft (hoặc state file) sau preview → commit `ConflictError`; preview không tồn tại → commit `ConflictError`; `state_only` với pending có sẵn → preview + commit chỉ áp state, không đổi chương/draft; `state_only` không pending → warning result; skip_state tạo pending toàn bộ STATE_FILES; giả lập `write_file_safe` raise giữa commit → snapshot rollback (chương, beat, draft, state, pending, ui-preview như trước); preview bị huỷ qua `cancel_check` raise → không tạo `ui-preview.json`.
+- [x] 2. Chạy `pytest -q tests/test_finalize_preview.py tests/test_finalize.py` → FAIL.
+- [x] 3. Refactor `finalize.py` (di chuyển code Phase A/B hiện có vào prepare/commit, giữ format thông báo CLI cũ).
+- [x] 4. Chạy các file test finalize + toàn bộ pytest → PASS (94 cũ vẫn xanh).
+- [x] 5. Commit: `git add src/novelharness/finalize.py tests/test_finalize_preview.py && git commit -m "refactor: split finalize into prepare and per-patch commit"`.
 
 ### Task 8: Nền server FastAPI, xác thực, runtime file, CLI `serve`
 
@@ -258,11 +258,11 @@
 - `cli.py`: thêm `serve` parser (`--port` int default 8765, `--library` default `Path.home() / "Documents" / "NovelHarness"` — cùng thư viện mặc định với Flutter Task 18, `--token` default None, `--home` default None); `_cmd_serve` import uvicorn lazy, thiếu → in `"Thiếu fastapi/uvicorn. Cài bằng: pip install -e \".[server]\""` trả 1; token = args.token hoặc `secrets.token_urlsafe(32)`; tạo library dir, `write_runtime(...)`, in `Server chạy tại http://127.0.0.1:<port> — token: <token>` + runtime path, `uvicorn.run(app, host="127.0.0.1", port=port, log_level="info")` (app = `create_app(library=..., token=..., home=...)`). `python -m novelharness serve ...` chạy qua `__main__.py` sẵn có.
 
 **Steps:**
-- [ ] 1. Viết `tests/conftest_server.py` (module bị skip nếu thiếu fastapi bằng `pytest.importorskip("fastapi")`; fixture `server_env(tmp_path)` tạo project truyện thật + `Library`, `token="test-token"`, `create_app(... client_factory=...)`, `TestClient`, headers `{"X-Novel-Token": "test-token"}`) và `tests/test_server_core.py`: `/health` không token 200; `/api/library` thiếu/sai token 401 đúng shape; `/docs` và `/openapi.json` 404; route lạ trả JSON lỗi; `GET/POST/PATCH/DELETE` library/story (tạo truyện → thư mục + `config.toml` + `story/`; list thấy; rename đổi `bible/premise.md` name; delete thiếu/sai confirm 422, đúng confirm 200 → `.trash/`); `story_id="../x"` → 422; world GET mặc định + PUT body/meta giữ key lạ + `banned_words` được ghi; `GET /api/settings`; runtime file ghi/đọc đúng JSON, env `NOVEL_HARNESS_HOME` được tôn trọng.
-- [ ] 2. Cài `fastapi`/`uvicorn` vào `.venv` (`pip install -e ".[dev,server]"`), chạy `pytest -q tests/test_server_core.py` → FAIL.
-- [ ] 3. Cài đặt các module server + CLI `serve`.
-- [ ] 4. Chạy test server core → PASS; pytest toàn bộ (khi thiếu fastapi vẫn chạy phần core, không import lỗi).
-- [ ] 5. Commit: `git add src/novelharness/__init__.py src/novelharness/server src/novelharness/cli.py tests/conftest_server.py tests/test_server_core.py && git commit -m "feat(server): add local FastAPI app foundation and serve command"`.
+- [x] 1. Viết `tests/conftest_server.py` (module bị skip nếu thiếu fastapi bằng `pytest.importorskip("fastapi")`; fixture `server_env(tmp_path)` tạo project truyện thật + `Library`, `token="test-token"`, `create_app(... client_factory=...)`, `TestClient`, headers `{"X-Novel-Token": "test-token"}`) và `tests/test_server_core.py`: `/health` không token 200; `/api/library` thiếu/sai token 401 đúng shape; `/docs` và `/openapi.json` 404; route lạ trả JSON lỗi; `GET/POST/PATCH/DELETE` library/story (tạo truyện → thư mục + `config.toml` + `story/`; list thấy; rename đổi `bible/premise.md` name; delete thiếu/sai confirm 422, đúng confirm 200 → `.trash/`); `story_id="../x"` → 422; world GET mặc định + PUT body/meta giữ key lạ + `banned_words` được ghi; `GET /api/settings`; runtime file ghi/đọc đúng JSON, env `NOVEL_HARNESS_HOME` được tôn trọng.
+- [x] 2. Cài `fastapi`/`uvicorn` vào `.venv` (`pip install -e ".[dev,server]"`), chạy `pytest -q tests/test_server_core.py` → FAIL.
+- [x] 3. Cài đặt các module server + CLI `serve`.
+- [x] 4. Chạy test server core → PASS; pytest toàn bộ (khi thiếu fastapi vẫn chạy phần core, không import lỗi).
+- [x] 5. Commit: `git add src/novelharness/__init__.py src/novelharness/server src/novelharness/cli.py tests/conftest_server.py tests/test_server_core.py && git commit -m "feat(server): add local FastAPI app foundation and serve command"`.
 
 ### Task 9: Route core dữ liệu (entities, states, threads, events, notes)
 
@@ -297,11 +297,11 @@
 - Entity/event/note JSON từ `asdict(record)` bỏ field nội bộ thừa, thêm `"path"` tương đối.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_server_data.py` (dùng `conftest_server`): entities CRUD qua API (tạo character → 201 + state section xuất hiện trong `/states`; sửa giữ key lạ; đổi tên cập nhật `/states`; xoá → `/events`/notes liên quan warning, file vào trash); `PUT /states/{name}` tạo mới + marker = chương chính thức mới nhất (tạo chương chính thức trước), field lạ 422, tên URL-encoded tiếng Việt `L%C3%A2m%20Thanh` hoạt động; GET `/state-docs`; threads GET/PATCH đóng/mở/đổi hạn/xoá hạn + warning deadline; events CRUD + sắp xếp + position + unresolved participants + event hỏng không sập list; notes CRUD + filter + linked chapter; traversal id (`..`, `%2e%2e`) → 404/422; thiếu token 401.
-- [ ] 2. Chạy `pytest -q tests/test_server_data.py` → FAIL.
-- [ ] 3. Cài đặt `routes_data.py` + include router.
-- [ ] 4. Chạy test → PASS.
-- [ ] 5. Commit: `git add src/novelharness/server/routes_data.py src/novelharness/server/app.py tests/test_server_data.py && git commit -m "feat(server): add entity, state, thread, event and note routes"`.
+- [x] 1. Viết `tests/test_server_data.py` (dùng `conftest_server`): entities CRUD qua API (tạo character → 201 + state section xuất hiện trong `/states`; sửa giữ key lạ; đổi tên cập nhật `/states`; xoá → `/events`/notes liên quan warning, file vào trash); `PUT /states/{name}` tạo mới + marker = chương chính thức mới nhất (tạo chương chính thức trước), field lạ 422, tên URL-encoded tiếng Việt `L%C3%A2m%20Thanh` hoạt động; GET `/state-docs`; threads GET/PATCH đóng/mở/đổi hạn/xoá hạn + warning deadline; events CRUD + sắp xếp + position + unresolved participants + event hỏng không sập list; notes CRUD + filter + linked chapter; traversal id (`..`, `%2e%2e`) → 404/422; thiếu token 401.
+- [x] 2. Chạy `pytest -q tests/test_server_data.py` → FAIL.
+- [x] 3. Cài đặt `routes_data.py` + include router.
+- [x] 4. Chạy test → PASS.
+- [x] 5. Commit: `git add src/novelharness/server/routes_data.py src/novelharness/server/app.py tests/test_server_data.py && git commit -m "feat(server): add entity, state, thread, event and note routes"`.
 
 ### Task 10: Route core outline, chapters, search, pending
 
@@ -329,11 +329,11 @@
 - `app.py` thêm shutdown event `services.search_cache.close_all()`.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_server_outline_chapters.py`: outline rỗng → arcs/chapter mặc định từ scaffold (`arc-01.md` tồn tại sau `init_project`) + chapters `[]`; PUT arc tạo mới + sửa giữ key lạ; GET/PUT beats (meta validate target_words/status, entities list); GET chapters list với beat/draft/final + report conclusion + pending; GET chapter detail (draft/official/notes/pending); PUT draft tạo mới rồi sửa giữ meta lạ + backup; report thiếu 404 + sau khi ghi report file hiểu đúng `context_sources`; search: index thấy note/draft, `include_noncanon=false` chỉ canon, q rỗng 422, reindex trả chunks; pending lấy từ file pending; fixture tạo dữ liệu bằng module core rồi gọi API.
-- [ ] 2. Chạy `pytest -q tests/test_server_outline_chapters.py` → FAIL.
-- [ ] 3. Cài đặt `routes_story.py` + include router.
-- [ ] 4. Chạy test → PASS; toàn bộ pytest xanh.
-- [ ] 5. Commit + push khối 1: `git add src/novelharness/server/routes_story.py src/novelharness/server/app.py tests/test_server_outline_chapters.py && git commit -m "feat(server): add outline, chapter, search and pending routes" && git push origin main`.
+- [x] 1. Viết `tests/test_server_outline_chapters.py`: outline rỗng → arcs/chapter mặc định từ scaffold (`arc-01.md` tồn tại sau `init_project`) + chapters `[]`; PUT arc tạo mới + sửa giữ key lạ; GET/PUT beats (meta validate target_words/status, entities list); GET chapters list với beat/draft/final + report conclusion + pending; GET chapter detail (draft/official/notes/pending); PUT draft tạo mới rồi sửa giữ meta lạ + backup; report thiếu 404 + sau khi ghi report file hiểu đúng `context_sources`; search: index thấy note/draft, `include_noncanon=false` chỉ canon, q rỗng 422, reindex trả chunks; pending lấy từ file pending; fixture tạo dữ liệu bằng module core rồi gọi API.
+- [x] 2. Chạy `pytest -q tests/test_server_outline_chapters.py` → FAIL.
+- [x] 3. Cài đặt `routes_story.py` + include router.
+- [x] 4. Chạy test → PASS; toàn bộ pytest xanh.
+- [x] 5. Commit + push khối 1: `git add src/novelharness/server/routes_story.py src/novelharness/server/app.py tests/test_server_outline_chapters.py && git commit -m "feat(server): add outline, chapter, search and pending routes" && git push origin main`.
 
 ---
 
