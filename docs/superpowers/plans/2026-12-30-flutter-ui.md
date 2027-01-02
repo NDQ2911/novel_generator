@@ -357,11 +357,11 @@
 - `server/doctor.py`: định nghĩa một nguồn trong `prompts.py`: `CORE_PROMPT_NAMES = ("write","lookup","check","reader","rewrite","summarize","state","beats")`, `SERVER_PROMPT_NAMES = (*CORE_PROMPT_NAMES, "chat")`; `cli.PROMPT_NAMES = CORE_PROMPT_NAMES` giữ public (vẫn 8); `server/doctor.py` import `SERVER_PROMPT_NAMES` để kiểm 9 prompt (không import từ `cli`); `probe_ollama(base_url: str) -> str` (httpx GET `{base_url}/models` timeout 3, trả `"ok"` / `"không kết nối được (...)"`, bắt mọi exception); `story_doctor(story: Story, cfg: Config, *, probe: Callable[[str], str] = probe_ollama) -> dict`: `{"ok": bool, "prompts": [{"name","present"} x9], "models": [{"role","provider","name","api_key_env","key_present"}], "providers": [{"name","base_url","api_key_env","key_present","status"}]}` — provider có `api_key_env`: status `"key_ok"`/`"key_missing"`; không có (Ollama): `probe(base_url)`; `ok=False` nếu thiếu prompt, writer provider thiếu key, hoặc provider không key có status != `"ok"`.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_chat_prompt.py`: scaffold tạo `prompts/chat.md`; project cũ thiếu `chat.md` → `ensure_chat_prompt` ghi từ default, gọi lại không đổi nội dung đã sửa tay; config cũ thiếu `[model] chat` → fallback bằng writer; config có `chat` riêng → dùng đúng; CLI doctor vẫn báo `8/8` prompt (không đếm chat); `story_doctor` với project cũ thiếu `chat.md` báo missing + `ok False`, sau `ensure_chat_prompt` đủ 9 và `ok True` (probe giả trả "ok"); probe giả lỗi + Ollama provider → ok False. Viết `tests/test_runs_mask.py`: che giá trị key từ env, `sk-...`, `AIza...`, `Bearer ...`; text thường không đổi.
-- [ ] 2. Chạy `pytest -q tests/test_chat_prompt.py tests/test_runs_mask.py` → FAIL.
-- [ ] 3. Cài đặt prompt/config/prompts/doctor/mask. Nếu test cũ (vd `test_phase1`) đếm cứng số prompt scaffold = 8, cập nhật kỳ vọng thành 9 (hành vi mới theo spec); test doctor CLI giữ 8.
-- [ ] 4. Chạy 2 file test + toàn bộ pytest → PASS.
-- [ ] 5. Commit: `git add src/novelharness/default_prompts.py src/novelharness/config.py src/novelharness/prompts.py src/novelharness/runs.py src/novelharness/server/doctor.py tests/test_chat_prompt.py tests/test_runs_mask.py && git commit -m "feat: add chat prompt, chat model fallback and secret masking"`.
+- [x] 1. Viết `tests/test_chat_prompt.py`: scaffold tạo `prompts/chat.md`; project cũ thiếu `chat.md` → `ensure_chat_prompt` ghi từ default, gọi lại không đổi nội dung đã sửa tay; config cũ thiếu `[model] chat` → fallback bằng writer; config có `chat` riêng → dùng đúng; CLI doctor vẫn báo `8/8` prompt (không đếm chat); `story_doctor` với project cũ thiếu `chat.md` báo missing + `ok False`, sau `ensure_chat_prompt` đủ 9 và `ok True` (probe giả trả "ok"); probe giả lỗi + Ollama provider → ok False. Viết `tests/test_runs_mask.py`: che giá trị key từ env, `sk-...`, `AIza...`, `Bearer ...`; text thường không đổi.
+- [x] 2. Chạy `pytest -q tests/test_chat_prompt.py tests/test_runs_mask.py` → FAIL.
+- [x] 3. Cài đặt prompt/config/prompts/doctor/mask. Nếu test cũ (vd `test_phase1`) đếm cứng số prompt scaffold = 8, cập nhật kỳ vọng thành 9 (hành vi mới theo spec); test doctor CLI giữ 8.
+- [x] 4. Chạy 2 file test + toàn bộ pytest → PASS.
+- [x] 5. Commit: `git add src/novelharness/default_prompts.py src/novelharness/config.py src/novelharness/prompts.py src/novelharness/runs.py src/novelharness/server/doctor.py tests/test_chat_prompt.py tests/test_runs_mask.py && git commit -m "feat: add chat prompt, chat model fallback and secret masking"`.
 
 ### Task 12: Phiên chat AI (`chat.py`)
 
@@ -383,11 +383,11 @@
 - `send_chat_message(story: Story, cfg: Config, cache_dir: Path, chat_id: str, text: str, *, client, pinned: list[str] | None = None, stream_out=None, cancel_check=None) -> ChatSession`: `text.strip()` rỗng → `ValidationError`; `ensure_chat_prompt(cfg)`; đọc session; nếu `pinned is not None` validate + dùng; build context + history (không gồm message mới); messages = `[{"role":"system","content": prompt + "\n\n<ngu_canh>\n" + context + "\n</ngu_canh>"}, *turns, {"role":"user","content": text}]`; gọi `client.chat("chat", messages, max_tokens=1500, stream=None, on_delta=stream_out)`; **chỉ sau khi chat trả về thành công** mới thêm 2 turn (user text, assistant reply.text.strip(), cùng ngày hôm nay), cập nhật `updated`, `model = cfg.models["chat"].name`, nếu title mặc định và chưa có turn nào → title = 40 ký tự đầu của text; trước khi ghi gọi `cancel_check()` nếu có; backup + ghi `write_doc`; trả session mới. Lỗi/cancel trước bước ghi → không thay đổi file.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_chat.py`: roundtrip render/parse (text nhiều dòng, tiếng Việt, pinned); list bỏ qua file hỏng + sort updated; create id unique; update title/pinned; delete vào trash; `read_chat("../x")` `ValidationError`; `validate_pinned` chấp nhận 4 loại, từ chối `../`, absolute, `bible/premise.md` (không nằm trong loại ghim); context chứa tóm tắt + state + nội dung file ghim, history cắt bớt khi vượt ngân sách (budget nhỏ trong config); `send_chat_message` với FakeLLM ghi 2 turn + cập nhật title/model, messages gửi model có system chứa `<ngu_canh>`; FakeLLM raise `ProviderError` → file không đổi; `on_delta` raise exception giữa stream (giả lập huỷ) → file không đổi; chat.md được tự tạo cho project cũ; role gọi là `"chat"`.
-- [ ] 2. Chạy `pytest -q tests/test_chat.py` → FAIL.
-- [ ] 3. Cài đặt `chat.py`.
-- [ ] 4. Chạy test → PASS; toàn bộ pytest xanh.
-- [ ] 5. Commit: `git add src/novelharness/chat.py tests/test_chat.py && git commit -m "feat: add AI chat sessions with context and history"`.
+- [x] 1. Viết `tests/test_chat.py`: roundtrip render/parse (text nhiều dòng, tiếng Việt, pinned); list bỏ qua file hỏng + sort updated; create id unique; update title/pinned; delete vào trash; `read_chat("../x")` `ValidationError`; `validate_pinned` chấp nhận 4 loại, từ chối `../`, absolute, `bible/premise.md` (không nằm trong loại ghim); context chứa tóm tắt + state + nội dung file ghim, history cắt bớt khi vượt ngân sách (budget nhỏ trong config); `send_chat_message` với FakeLLM ghi 2 turn + cập nhật title/model, messages gửi model có system chứa `<ngu_canh>`; FakeLLM raise `ProviderError` → file không đổi; `on_delta` raise exception giữa stream (giả lập huỷ) → file không đổi; chat.md được tự tạo cho project cũ; role gọi là `"chat"`.
+- [x] 2. Chạy `pytest -q tests/test_chat.py` → FAIL.
+- [x] 3. Cài đặt `chat.py`.
+- [x] 4. Chạy test → PASS; toàn bộ pytest xanh.
+- [x] 5. Commit: `git add src/novelharness/chat.py tests/test_chat.py && git commit -m "feat: add AI chat sessions with context and history"`.
 
 ### Task 13: Đề xuất AI có cấu trúc + tách `generate_beats_text`
 
@@ -407,11 +407,11 @@
     - Chuẩn hoá: điền mặc định (`aliases: []`, `dac_diem: []`, `status: "draft"`, `participants: []` qua `events.normalize_participants` → list dict + warnings; `linked_*: []`; `body: ""`); với event chuẩn hoá participants + `status` luôn `"draft"` (AI không tự tạo canon); trả `{"kind": kind, "draft": {...}, "warnings": [...]}`. **Không ghi file nào.**
 
 **Steps:**
-- [ ] 1. Viết `tests/test_suggest.py`: mỗi kind với FakeLLM trả JSON hợp lệ → dict draft đúng khoá + giá trị mặc định; event có participant trùng/importance lạ → dedupe + warning, status luôn `"draft"`; JSON hỏng/thiếu `title` (note/event) → `JsonParseError`; `kind` lạ → `ValidationError`; không có file mới nào trong `story/`; `generate_beats_text` trả text và **không** tạo file beat, còn `suggest_beats` vẫn ghi file (chạy lại `test_beats.py`).
-- [ ] 2. Chạy `pytest -q tests/test_suggest.py tests/test_beats.py` → FAIL.
-- [ ] 3. Tách `generate_beats_text` + cài đặt `suggest.py`.
-- [ ] 4. Chạy test → PASS.
-- [ ] 5. Commit: `git add src/novelharness/beats.py src/novelharness/suggest.py tests/test_suggest.py && git commit -m "feat: add structured AI suggestions without saving"`.
+- [x] 1. Viết `tests/test_suggest.py`: mỗi kind với FakeLLM trả JSON hợp lệ → dict draft đúng khoá + giá trị mặc định; event có participant trùng/importance lạ → dedupe + warning, status luôn `"draft"`; JSON hỏng/thiếu `title` (note/event) → `JsonParseError`; `kind` lạ → `ValidationError`; không có file mới nào trong `story/`; `generate_beats_text` trả text và **không** tạo file beat, còn `suggest_beats` vẫn ghi file (chạy lại `test_beats.py`).
+- [x] 2. Chạy `pytest -q tests/test_suggest.py tests/test_beats.py` → FAIL.
+- [x] 3. Tách `generate_beats_text` + cài đặt `suggest.py`.
+- [x] 4. Chạy test → PASS.
+- [x] 5. Commit: `git add src/novelharness/beats.py src/novelharness/suggest.py tests/test_suggest.py && git commit -m "feat: add structured AI suggestions without saving"`.
 
 ### Task 14: SSE helper + huỷ stream an toàn
 
@@ -449,11 +449,11 @@
 - `checks.run_check(..., cancel_check: Callable[[], None] | None = None)`: gọi `cancel_check()` trước `write_text_atomic(report_path, ...)` (nếu raise → không ghi report, lỗi lan ra); giữ mặc định None.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_server_sse.py`: app test nhỏ có route dùng `model_response` với `work` giả: JSON mode trả dict + header; SSE mode nhận đủ `delta` (2 lần) + `done` đúng thứ tự; `work` raise `ProviderError` → event `error` shape lỗi; `work` raise ValueError → `error` body generic không lộ message nội bộ; khoá đang giữ → 409 JSON; **huỷ**: work lặp gọi `ctx.delta("x")` tới khi bị cancel rồi mới ghi file marker; TestClient `client.stream("GET", ..., headers={"Accept":"text/event-stream"})` đọc 1 event rồi thoát context; chờ tối đa 2s: marker không được tạo, `lock.locked()` trở lại False; `run_check` với `cancel_check` raise → report cũ (nếu có) không bị ghi đè.
-- [ ] 2. Chạy `pytest -q tests/test_server_sse.py` → FAIL.
-- [ ] 3. Cài đặt `sse.py` + `cancel_check` trong `checks.py`.
-- [ ] 4. Chạy test → PASS; `tests/test_checks.py` vẫn xanh.
-- [ ] 5. Commit: `git add src/novelharness/server/sse.py src/novelharness/checks.py tests/test_server_sse.py && git commit -m "feat(server): add SSE streaming helper with safe cancellation"`.
+- [x] 1. Viết `tests/test_server_sse.py`: app test nhỏ có route dùng `model_response` với `work` giả: JSON mode trả dict + header; SSE mode nhận đủ `delta` (2 lần) + `done` đúng thứ tự; `work` raise `ProviderError` → event `error` shape lỗi; `work` raise ValueError → `error` body generic không lộ message nội bộ; khoá đang giữ → 409 JSON; **huỷ**: work lặp gọi `ctx.delta("x")` tới khi bị cancel rồi mới ghi file marker; TestClient `client.stream("GET", ..., headers={"Accept":"text/event-stream"})` đọc 1 event rồi thoát context; chờ tối đa 2s: marker không được tạo, `lock.locked()` trở lại False; `run_check` với `cancel_check` raise → report cũ (nếu có) không bị ghi đè.
+- [x] 2. Chạy `pytest -q tests/test_server_sse.py` → FAIL.
+- [x] 3. Cài đặt `sse.py` + `cancel_check` trong `checks.py`.
+- [x] 4. Chạy test → PASS; `tests/test_checks.py` vẫn xanh.
+- [x] 5. Commit: `git add src/novelharness/server/sse.py src/novelharness/checks.py tests/test_server_sse.py && git commit -m "feat(server): add SSE streaming helper with safe cancellation"`.
 
 ### Task 15: Route AI (write/check/rewrite/beats/suggest/finalize)
 
@@ -476,17 +476,17 @@
 - `finalize.py` bổ sung (Task 7 đã có record): `load_preview_record(cache_dir: Path, chapter: int) -> dict | None` public.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_server_ai.py` (FakeLLM từ `tests/fakes.py` qua `client_factory`; helper đọc SSE trả list `(event, data)`):
+- [x] 1. Viết `tests/test_server_ai.py` (FakeLLM từ `tests/fakes.py` qua `client_factory`; helper đọc SSE trả list `(event, data)`):
   - write JSON mode: tạo beat trước, FakeLLM writer trả text → 200, draft file ghi, **không có report file / không gọi check**; `lookup:"off"` không gọi lookup role; `target_words` truyền vào ảnh hưởng `max_tokens` gửi model (kiểm tra `fake.calls`); SSE mode: header đúng, có `delta` + `done`, draft ghi sau done; **huỷ SSE write** với `SlowFakeLLM` (gọi `on_delta` nhiều lần, ngủ nhẹ) đóng stream sau delta đầu → draft cũ giữ nguyên, không có draft mới/đổi nội dung, khoá nhả, gọi lại được; thiếu beat → lỗi 400/422 JSON (không phải SSE thành công).
   - check: FakeLLM check + reader trả JSON hợp lệ → `conclusion`, issues, `context_sources`; `reader:true` gọi thêm role `reader`; lỗi provider trong check → vẫn 200 với warning (hành vi cũ) hoặc SSE `done`; `SlowFakeLLM` huỷ SSE check → không ghi file report (dùng cancel_check).
   - rewrite: mode errors khi có report lỗi → gọi writer, draft đổi, backup tồn tại; mode `force` không cần report; mode sai 422; rewrite SSE stream delta + done.
   - beats/suggest: SSE delta + done có `text`, **không tạo file beat**; JSON mode tương tự.
   - ai/suggest: trả draft, không ghi file.
   - finalize preview (JSON + SSE): patches có `patch_id`, `diff`, `evidence`, `warnings`; không có `new_text` trong payload; commit subset `accept_patch_ids` → chỉ patch nhận ghi, còn lại pending; commit skip_state mismatch → 422; commit khi preview không tồn tại → 409; sửa draft sau preview → commit 409; state-only preview + commit `{state_only: true}` áp state không đổi chương; commit thường sau state-only → 422; khoá đang giữ bởi thread khác → 409; thiếu token → 401.
-- [ ] 2. Chạy `pytest -q tests/test_server_ai.py` → FAIL.
-- [ ] 3. Cài đặt `routes_ai.py`, sửa `writer.py`/`finalize.py` helper, include router.
-- [ ] 4. Chạy test → PASS; toàn bộ pytest xanh.
-- [ ] 5. Commit: `git add src/novelharness/server/routes_ai.py src/novelharness/server/app.py src/novelharness/writer.py src/novelharness/finalize.py tests/test_server_ai.py && git commit -m "feat(server): add AI write, check, rewrite, suggest and finalize routes"`.
+- [x] 2. Chạy `pytest -q tests/test_server_ai.py` → FAIL.
+- [x] 3. Cài đặt `routes_ai.py`, sửa `writer.py`/`finalize.py` helper, include router.
+- [x] 4. Chạy test → PASS; toàn bộ pytest xanh.
+- [x] 5. Commit: `git add src/novelharness/server/routes_ai.py src/novelharness/server/app.py src/novelharness/writer.py src/novelharness/finalize.py tests/test_server_ai.py && git commit -m "feat(server): add AI write, check, rewrite, suggest and finalize routes"`.
 
 ### Task 16: Route chat, runs, settings, doctor + che key
 
@@ -512,11 +512,11 @@
 - `runs.py`: thêm `list_runs(cache_dir) -> list[dict]`, `read_run(cache_dir, run_id, cfg) -> dict`, `mask_secrets(...)` (đã tạo Task 11); route mỏng gọi các helper này.
 
 **Steps:**
-- [ ] 1. Viết `tests/test_server_chat_runs.py`: chats CRUD + pinned validate (sai → 422); gửi tin nhắn JSON mode (FakeLLM chat trả lời) → session có 2 turn, file `story/ai/chats/<id>.md` tồn tại + search `include_noncanon=true` tìm thấy nội dung chat, `include_noncanon=false` không thấy; SSE mode nhận delta + done; huỷ SSE với SlowFakeLLM → file chat không có turn mới; provider lỗi → JSON error 502/SSE error event và chat không đổi; `/runs` sau khi gọi write/chat có run log; `/runs/{id}` trả files đã che key (tạo file request.json chứa key env giả + `sk-abcdefgh12345678` → response không chứa key); run_id `../x` → 404/422; `/settings` không chứa value key (đặt env key thật giả rồi khẳng định chuỗi không xuất hiện), có đủ 9 prompt; `/doctor` dùng probe giả qua `ollama_probe` injection, prompt chat thiếu → missing.
-- [ ] 2. Chạy `pytest -q tests/test_server_chat_runs.py` → FAIL.
-- [ ] 3. Cài đặt `routes_chat.py`, helper `runs.py`, include router.
-- [ ] 4. Chạy test → PASS; toàn bộ pytest xanh.
-- [ ] 5. Commit + push khối 2: `git add src/novelharness/server/routes_chat.py src/novelharness/server/app.py src/novelharness/runs.py tests/test_server_chat_runs.py && git commit -m "feat(server): add chat routes, run history and story settings" && git push origin main`.
+- [x] 1. Viết `tests/test_server_chat_runs.py`: chats CRUD + pinned validate (sai → 422); gửi tin nhắn JSON mode (FakeLLM chat trả lời) → session có 2 turn, file `story/ai/chats/<id>.md` tồn tại + search `include_noncanon=true` tìm thấy nội dung chat, `include_noncanon=false` không thấy; SSE mode nhận delta + done; huỷ SSE với SlowFakeLLM → file chat không có turn mới; provider lỗi → JSON error 502/SSE error event và chat không đổi; `/runs` sau khi gọi write/chat có run log; `/runs/{id}` trả files đã che key (tạo file request.json chứa key env giả + `sk-abcdefgh12345678` → response không chứa key); run_id `../x` → 404/422; `/settings` không chứa value key (đặt env key thật giả rồi khẳng định chuỗi không xuất hiện), có đủ 9 prompt; `/doctor` dùng probe giả qua `ollama_probe` injection, prompt chat thiếu → missing.
+- [x] 2. Chạy `pytest -q tests/test_server_chat_runs.py` → FAIL.
+- [x] 3. Cài đặt `routes_chat.py`, helper `runs.py`, include router.
+- [x] 4. Chạy test → PASS; toàn bộ pytest xanh.
+- [x] 5. Commit + push khối 2: `git add src/novelharness/server/routes_chat.py src/novelharness/server/app.py src/novelharness/runs.py tests/test_server_chat_runs.py && git commit -m "feat(server): add chat routes, run history and story settings" && git push origin main`.
 
 ---
 
