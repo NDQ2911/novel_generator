@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from contextlib import contextmanager
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from novelharness.finalize import STATE_FILES  # noqa: E402
 from novelharness.frontmatter import Doc, read_doc, write_doc  # noqa: E402
 from novelharness.library import Library  # noqa: E402
 from novelharness.providers import ChatResult  # noqa: E402
+from novelharness.retrieval import SearchIndex  # noqa: E402
 from novelharness.server.app import create_app  # noqa: E402
 from novelharness.story import Story  # noqa: E402
 
@@ -84,6 +86,26 @@ class SlowFakeLLM:
             time.sleep(self.check_sleep)
             return ChatResult(text=self.check_reply, finish_reason="stop", usage={})
         raise AssertionError(f"SlowFakeLLM không có phản hồi cho {role}")
+
+
+class DeltaThenWaitLLM:
+    """Emit đúng một delta cuối rồi giữ chat mở tới khi test cho phép trả về."""
+
+    def __init__(self, text="Bản cuối."):
+        self.text = text
+        self.proceed = threading.Event()
+        self.calls: list[dict] = []
+
+    def chat(self, role, messages, *, max_tokens=None, stream=None, on_delta=None):
+        self.calls.append(
+            {"role": role, "messages": messages, "max_tokens": max_tokens, "stream": stream}
+        )
+        if on_delta is not None:
+            on_delta(self.text)
+        self.proceed.wait(timeout=2.0)
+        return ChatResult(
+            text=self.text, finish_reason="stop", usage={"total_tokens": 1}
+        )
 
 
 @contextmanager
@@ -341,6 +363,26 @@ def test_write_cancel_sse_keeps_old_draft_releases_lock_and_retries(tmp_path):
         resp = env.client.post(url, headers=env.headers, json={"lookup": "off"})
         assert resp.status_code == 200, resp.text
         assert read_doc(story.draft(1)).body.strip() == "Phần một phần hai phần ba"
+
+
+def test_write_cancel_after_final_delta_keeps_old_draft_and_no_backup(tmp_path):
+    fake = DeltaThenWaitLLM("Bản cuối không được ghi.")
+    with _server(tmp_path, fake) as env:
+        story = _setup_chapter(env, draft_text="Nháp cũ giữ nguyên.")
+        old_bytes = story.draft(1).read_bytes()
+        history = env.project / ".harness" / "history"
+        history_before = sorted(p.name for p in history.iterdir()) if history.exists() else []
+
+        first = _stream_first_event(
+            env, f"{env.base}/chapters/1/write", {"lookup": "off"}, wanted="delta"
+        )
+        assert first == "delta"
+        fake.proceed.set()
+        assert _wait_unlocked(env)
+        assert story.draft(1).read_bytes() == old_bytes
+        history_after = sorted(p.name for p in history.iterdir()) if history.exists() else []
+        assert history_after == history_before
+        assert not story.report(1).exists()
 
 
 def test_write_missing_beat_returns_json_error_not_sse(tmp_path):
@@ -607,6 +649,28 @@ def test_rewrite_sse_streams_delta_and_done(tmp_path):
         assert read_doc(story.draft(1)).body.strip() == "Bản SSE mới."
 
 
+def test_rewrite_cancel_after_final_delta_keeps_old_draft_and_no_backup(tmp_path):
+    fake = DeltaThenWaitLLM("Bản viết lại không được ghi.")
+    with _server(tmp_path, fake) as env:
+        story = _setup_chapter(env, draft_text="Nháp cũ giữ nguyên.")
+        _write_error_report(story)
+        old_draft = story.draft(1).read_bytes()
+        old_report = story.report(1).read_bytes()
+        history = env.project / ".harness" / "history"
+        history_before = sorted(p.name for p in history.iterdir()) if history.exists() else []
+
+        first = _stream_first_event(
+            env, f"{env.base}/chapters/1/rewrite", {"mode": "errors"}, wanted="delta"
+        )
+        assert first == "delta"
+        fake.proceed.set()
+        assert _wait_unlocked(env)
+        assert story.draft(1).read_bytes() == old_draft
+        assert story.report(1).read_bytes() == old_report
+        history_after = sorted(p.name for p in history.iterdir()) if history.exists() else []
+        assert history_after == history_before
+
+
 # ---------------------------------------------------------------------------
 # Beats suggest + AI suggest
 # ---------------------------------------------------------------------------
@@ -703,6 +767,21 @@ def test_ai_suggest_invalid_kind_returns_422(tmp_path, payload):
         )
         _assert_error(resp, 422, "du_lieu_khong_hop_le")
         assert fake.calls == []
+
+
+@pytest.mark.parametrize("kind", ["../../../../escaped", "a:b", "x" * 300])
+def test_ai_suggest_invalid_kind_has_no_runlog_side_effects(tmp_path, kind):
+    with _server(tmp_path) as env:
+        resp = env.client.post(
+            f"{env.base}/ai/suggest",
+            headers=env.headers,
+            json={"kind": kind},
+        )
+        _assert_error(resp, 422, "du_lieu_khong_hop_le")
+        runs = env.project / ".harness" / "runs"
+        assert not runs.exists() or not any(runs.iterdir())
+        assert not (env.project / "escaped").exists()
+        assert not (tmp_path / "escaped").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -1032,3 +1111,59 @@ def test_missing_token_returns_401(tmp_path):
             f"{env.base}/chapters/1/finalize/commit", json={}
         )
         _assert_error(resp_commit, 401, "khong_duoc_phep")
+
+
+# ---------------------------------------------------------------------------
+# SearchIndex đa luồng
+# ---------------------------------------------------------------------------
+
+
+def test_search_index_concurrent_ensure_search_rebuild(tmp_path):
+    with _server(tmp_path) as env:
+        story = _setup_chapter(env)
+        idx = SearchIndex(env.project / ".harness" / "search.sqlite")
+        idx.rebuild(story)
+        barrier = threading.Barrier(4)
+        errors: list[BaseException] = []
+
+        def searcher():
+            barrier.wait()
+            try:
+                for _ in range(120):
+                    hits = idx.search("Lâm Thanh", scope="all", limit=3)
+                    assert hits
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def ensurer():
+            barrier.wait()
+            try:
+                for _ in range(80):
+                    idx.ensure(story)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        def rebuilder():
+            barrier.wait()
+            try:
+                for _ in range(25):
+                    idx.rebuild(story)
+            except BaseException as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=searcher),
+            threading.Thread(target=searcher),
+            threading.Thread(target=ensurer),
+            threading.Thread(target=rebuilder),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+        try:
+            assert all(not thread.is_alive() for thread in threads)
+            assert errors == []
+            assert idx.search("Lâm Thanh", scope="all", limit=3)
+        finally:
+            idx.close()

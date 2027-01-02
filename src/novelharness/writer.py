@@ -43,6 +43,7 @@ def write_chapter(
     embedder: Callable[[list[str]], list[list[float]]] | None = None,
     stream_out: Callable[[str], None] | None = None,
     target_words: int | None = None,
+    cancel_check: Callable[[], None] | None = None,
 ) -> WriteResult:
     if lookup not in ("auto", "off"):
         raise ValueError(f"Giá trị lookup không hợp lệ: {lookup!r} (chỉ 'auto' hoặc 'off')")
@@ -73,6 +74,8 @@ def write_chapter(
     if not text:
         raise ProviderError("Model viết trả phản hồi rỗng; giữ nguyên bản nháp cũ (nếu có).")
 
+    if cancel_check is not None:
+        cancel_check()
     draft = story.draft(chapter)
     backup_file(cfg.cache_dir, draft)
     meta = {

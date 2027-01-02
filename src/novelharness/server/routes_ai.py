@@ -22,7 +22,7 @@ from ..providers import LLMClient
 from ..rewrite import rewrite_chapter
 from ..runs import RunLog
 from ..story import Story
-from ..suggest import suggest_ai
+from ..suggest import SUGGEST_KINDS, suggest_ai
 from ..writer import write_chapter
 from .deps import ServerState
 from .sse import StreamContext, model_response
@@ -138,6 +138,7 @@ async def write_chapter_route(
             search=_search(services, story_id, cfg, story),
             stream_out=ctx.delta,
             target_words=target_words,
+            cancel_check=ctx.check_cancel,
         )
         return {
             "chapter": n,
@@ -236,6 +237,7 @@ async def rewrite_chapter_route(
             force=(mode == "force"),
             search=_search(services, story_id, cfg, story),
             stream_out=ctx.delta,
+            cancel_check=ctx.check_cancel,
         )
         if res is None:
             return {
@@ -306,6 +308,11 @@ async def ai_suggest_route(
     if not isinstance(raw_kind, str):
         raise ValidationError("Thiếu hoặc sai 'kind' (phải là chuỗi).")
     kind = raw_kind
+    if kind not in SUGGEST_KINDS:
+        raise ValidationError(
+            f"Loại đề xuất không hợp lệ: {kind!r} "
+            f"(chỉ nhận {', '.join(SUGGEST_KINDS)})."
+        )
     rest = {key: value for key, value in body.items() if key != "kind"}
     services = _services(request)
 

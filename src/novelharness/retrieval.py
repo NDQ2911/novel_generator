@@ -1,10 +1,12 @@
 """Chunking and local hybrid retrieval (SQLite FTS5 BM25 + optional embeddings)."""
 from __future__ import annotations
 
+import functools
 import hashlib
 import math
 import re
 import sqlite3
+import threading
 from array import array
 from dataclasses import dataclass
 from pathlib import Path
@@ -367,17 +369,31 @@ CREATE TABLE vectors(
 """
 
 
+def _locked(method):
+    """Serialize access to one shared SQLite connection across request threads."""
+
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return method(self, *args, **kwargs)
+
+    return wrapper
+
+
 class SearchIndex:
     def __init__(self, db_path: Path):
         self.db_path = Path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
         # SearchIndex is cached in SearchCache and used from FastAPI threadpool /
-        # SSE worker threads; SQLite serialized mode (threadsafety=3) allows this.
+        # SSE worker threads; SQLite serialized mode (threadsafety=3) allows this,
+        # and every connection-touching method is guarded by self._lock.
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.last_warning: str | None = None
         self._init_schema()
 
+    @_locked
     def _init_schema(self) -> None:
         cur = self.conn.cursor()
         version: str | None = None
@@ -408,9 +424,11 @@ class SearchIndex:
         )
         self.conn.commit()
 
+    @_locked
     def close(self) -> None:
         self.conn.close()
 
+    @_locked
     def _delete_path(self, cur: sqlite3.Cursor, path: str) -> None:
         ids = [r[0] for r in cur.execute(
             "SELECT id FROM chunks WHERE path=?", (path,)
@@ -421,6 +439,7 @@ class SearchIndex:
         cur.execute("DELETE FROM chunks WHERE path=?", (path,))
         cur.execute("DELETE FROM files WHERE path=?", (path,))
 
+    @_locked
     def rebuild(self, story: Story) -> int:
         cur = self.conn.cursor()
         cur.execute("DELETE FROM chunks")
@@ -432,6 +451,7 @@ class SearchIndex:
         row = self.conn.execute("SELECT COUNT(*) FROM chunks").fetchone()
         return int(row[0]) if row is not None else 0
 
+    @_locked
     def ensure(self, story: Story) -> int:
         scope_files = iter_scope_files(story, "all")
         current = {item.rel: item for item in scope_files}
@@ -522,6 +542,7 @@ class SearchIndex:
             return False
         return True
 
+    @_locked
     def _bm25(self, tokens: list[str], limit: int, exclude: set[str], *,
               scope: str = "canon", canon_only: bool = False) -> list[ChunkHit]:
         match = " OR ".join(f'"{w}"' for w in tokens)
@@ -546,6 +567,7 @@ class SearchIndex:
         hits.sort(key=lambda h: (-h.score, h.chunk.id))
         return hits[: max(limit * 3, 30)]
 
+    @_locked
     def _read_chunks(self) -> dict[str, Chunk]:
         rows = self.conn.execute("SELECT * FROM chunks").fetchall()
         return {
@@ -556,6 +578,7 @@ class SearchIndex:
             for r in rows
         }
 
+    @_locked
     def _ensure_vectors(self, embedder: Callable[[list[str]], list[list[float]]], model: str) -> None:
         chunks = self._read_chunks()
         have = {r["id"] for r in self.conn.execute("SELECT id FROM vectors WHERE model=?", (model,))}
@@ -574,6 +597,7 @@ class SearchIndex:
                 )
             self.conn.commit()
 
+    @_locked
     def _semantic(self, tokens: list[str] | None, query: str, embedder: Callable[[list[str]], list[list[float]]],
                   model: str, limit: int, exclude: set[str], *,
                   scope: str = "canon", canon_only: bool = False) -> list[ChunkHit]:
@@ -602,6 +626,7 @@ class SearchIndex:
         scored.sort(key=lambda h: (-h.score, h.chunk.id))
         return scored[: max(limit * 3, 30)]
 
+    @_locked
     def search(self, query: str, *, exclude: set[str] | None = None, limit: int = 10,
                embedder: Callable[[list[str]], list[list[float]]] | None = None,
                embed_model: str = "", scope: str = "canon",

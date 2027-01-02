@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
+from typing import Callable
 
 from .checks import Issue, read_report, run_check
 from .config import Config
@@ -60,6 +61,7 @@ def rewrite_chapter(
     search: SearchIndex | None = None,
     embedder=None,
     stream_out=None,
+    cancel_check: Callable[[], None] | None = None,
 ) -> WriteResult | None:
     draft = story.draft(chapter)
     if not draft.exists():
@@ -121,6 +123,8 @@ def rewrite_chapter(
     if not text:
         raise ProviderError("Phản hồi rỗng hoặc bị chặn")
 
+    if cancel_check is not None:
+        cancel_check()
     backup_file(cfg.cache_dir, draft)
     meta = {
         "chapter": chapter,
